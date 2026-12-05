@@ -9,18 +9,10 @@ process.on("unhandledRejection", (reason) => {
   console.error("Unhandled rejection", reason);
 });
 
-process.on("SIGTERM", () => {
-  console.warn("Received SIGTERM");
-});
-
-process.on("SIGINT", () => {
-  console.warn("Received SIGINT");
-});
-
 Bun.serve({
   port: env.PORT,
   fetch: router.fetch,
   idleTimeout: 120,
 });
 
-console.log("podmod.app server is up and running");
+console.log(`podmod.app API is running on port ${env.PORT}`);

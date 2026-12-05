@@ -35,6 +35,20 @@ const applyMods = (feed: FeedData, modConfig: ModConfig) => {
   }
 
   modConfig.mods?.forEach((mod) => {
+    if (mod.type === "day-of-week") {
+      const formatter = new Intl.DateTimeFormat("en-US", {
+        weekday: "short",
+        timeZone: mod.timeZone,
+      });
+      channel.item = channel.item.filter((item) => {
+        const date = new Date(item.pubDate ?? "");
+        return (
+          Number.isFinite(date.getTime()) &&
+          mod.days.some((day) => day === formatter.format(date).toLowerCase())
+        );
+      });
+    }
+
     if (mod.type === "includes-text")
       channel.item = channel.item.filter((item) =>
         getValue(item.title).toLowerCase().includes(mod.text.toLowerCase()),

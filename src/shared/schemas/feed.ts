@@ -1,6 +1,8 @@
 import z from "zod";
 import stringOrCDATA from "./stringOrCDATA";
 
+const atomLink = z.object({ _href: z.string() }).passthrough();
+
 const item = z
   .object({
     title: stringOrCDATA,
@@ -29,19 +31,17 @@ const feed = z
           .object({
             title: stringOrCDATA,
             link: z.string().optional(),
-            "atom:link": z
-              .object({
-                _href: z.string(),
-              })
-              .passthrough()
-              .optional(),
+            "atom:link": atomLink.or(z.array(atomLink)).optional(),
             "itunes:image": z
               .object({
                 _href: z.string(),
               })
               .passthrough()
               .optional(),
-            item: z.array(item).or(item.transform((singleItem) => [singleItem])),
+            item: z
+              .array(item)
+              .or(item.transform((singleItem) => [singleItem]))
+              .default([]),
           })
           .passthrough(),
       })

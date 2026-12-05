@@ -7,6 +7,7 @@ import formSection from "@ui/utils/formSection";
 const section = formSection({
   key: "imageUrl",
   schema: url.or(z.literal("")),
+  defaultValue: "",
   Component: ({ formType }) => (
     <div className="flex flex-col gap-4">
       <SectionHeader title="Cover Image" />

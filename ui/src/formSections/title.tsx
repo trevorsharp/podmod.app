@@ -6,6 +6,7 @@ import formSection from "@ui/utils/formSection";
 const section = formSection({
   key: "title",
   schema: z.string(),
+  defaultValue: "",
   Component: ({ formType }) => (
     <div className="flex flex-col gap-4">
       <SectionHeader title="Title" />

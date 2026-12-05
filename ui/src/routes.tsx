@@ -3,15 +3,9 @@ import MainPage from "@ui/components/MainPage";
 
 const rootRoute = createRootRoute();
 
-const indexRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: "/",
-  component: MainPage,
-});
-
 const feedConfigRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "/$feedId",
+  path: "/{-$feedId}",
   component: () => {
     const { feedId } = feedConfigRoute.useParams();
 
@@ -19,6 +13,6 @@ const feedConfigRoute = createRoute({
   },
 });
 
-const routeTree = rootRoute.addChildren([indexRoute, feedConfigRoute]);
+const routeTree = rootRoute.addChildren([feedConfigRoute]);
 
 export { routeTree };

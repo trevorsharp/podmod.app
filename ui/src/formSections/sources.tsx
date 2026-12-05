@@ -4,26 +4,31 @@ import AddButton from "@ui/components/AddButton";
 import DeleteButton from "@ui/components/DeleteButton";
 import Input from "@ui/components/Input";
 import SectionHeader from "@ui/components/SectionHeader";
-import url from "@shared/schemas/url";
+import { source } from "@shared/schemas/sources";
 import formSection from "@ui/utils/formSection";
 
 const section = formSection({
   key: "sources",
-  schema: z.array(url).min(1, "Must contain at least one source"),
-  defaultValue: ["https://"],
+  schema: z
+    .array(z.object({ url: source }))
+    .refine(
+      (values) => values.some((value) => value.url !== undefined),
+      "Must contain at least one source",
+    ),
+  defaultValue: [{ url: "" }],
   Component: ({ formType }) => {
     const { control } = useFormContext();
 
     const { fields, append, remove } = useFieldArray<NonNullable<typeof formType>>({
       control: control,
-      name: "sources" as never,
+      name: "sources",
     });
 
     return (
       <div className="flex flex-col gap-4">
         <SectionHeader
           title="Sources"
-          button={<AddButton onClick={() => append("https://", { shouldFocus: false })} />}
+          button={<AddButton onClick={() => append({ url: "" }, { shouldFocus: false })} />}
         />
 
         <div className="flex flex-col gap-2">
@@ -31,7 +36,7 @@ const section = formSection({
             <div className="flex items-start gap-3" key={field.id}>
               <Input
                 formType={formType}
-                id={`sources.${index}`}
+                id={`sources.${index}.url`}
                 placeholder="Source URL"
                 prefix="https://"
               />

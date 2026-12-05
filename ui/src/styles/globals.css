@@ -4,15 +4,32 @@
 @theme {
   --color-podmod: #00a6fb;
   --color-podmod-dark: #0582ca;
+  --color-podmod-ink: #001f30;
   --breakpoint-xs: 400px;
 }
 
 body {
-  @apply bg-podmod dark:bg-podmod-dark text-neutral-800 dark:text-white;
+  @apply bg-podmod dark:bg-podmod-dark text-podmod-ink dark:text-white;
+  color-scheme: light dark;
 }
 
 .flex {
   @apply w-full;
+}
+
+.preview-metadata {
+  @apply text-[15px] leading-relaxed font-normal tracking-normal text-neutral-500 normal-case dark:text-neutral-400;
+}
+
+button,
+input,
+select {
+  @apply transition-colors;
+}
+
+input,
+select {
+  min-width: 0;
 }
 
 @utility w-two-column {

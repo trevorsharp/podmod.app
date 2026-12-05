@@ -1,6 +1,7 @@
 const parseDuration = (duration: number | string | undefined) => {
   if (duration === undefined) return duration;
   if (typeof duration === "number") return duration;
+  if (/^[0-9]+$/.test(duration)) return Number(duration);
 
   if (!/^([0-9]{1,2}:){0,2}[0-9]{1,2}$/.exec(duration)) return 0;
 

@@ -9,6 +9,22 @@ const mod = z
   })
   .or(
     z.object({
+      type: z.literal("day-of-week"),
+      days: z
+        .array(z.enum(["mon", "tue", "wed", "thu", "fri", "sat", "sun"]))
+        .min(1, "Select at least one day"),
+      timeZone: z.string().refine((value) => {
+        try {
+          new Intl.DateTimeFormat("en", { timeZone: value });
+          return true;
+        } catch {
+          return false;
+        }
+      }, "Choose a valid time zone"),
+    }),
+  )
+  .or(
+    z.object({
       type: z.literal("excludes-text"),
       text: z.string().min(1, "Must contain at least 1 character"),
     }),

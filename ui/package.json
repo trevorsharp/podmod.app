@@ -2,7 +2,7 @@
   "name": "podmod.app-ui",
   "type": "module",
   "scripts": {
-    "dev": "vite --host --port 3000",
+    "dev": "vite --host 0.0.0.0 --port 3000 --strictPort",
     "build": "vite build --outDir '../static' --emptyOutDir",
     "typecheck": "tsc --noEmit"
   },
@@ -11,6 +11,7 @@
     "@hookform/error-message": "2.0.1",
     "@hookform/resolvers": "5.2.2",
     "@tanstack/react-router": "1.170.3",
+    "brotli-wasm": "3.0.1",
     "clsx": "2.1.0",
     "react": "18.2.0",
     "react-dom": "18.2.0",

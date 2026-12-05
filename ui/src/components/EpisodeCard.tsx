@@ -4,17 +4,36 @@ type EpisodeCardProps = {
   title: string;
   date?: string;
   duration?: number;
+  timeZone?: string;
 };
 
-const EpisodeCard = ({ title, date, duration }: EpisodeCardProps) => {
+const EpisodeCard = ({ title, date, duration, timeZone }: EpisodeCardProps) => {
+  const publicationDate = date && Number.isFinite(Date.parse(date)) ? new Date(date) : undefined;
+
   return (
-    <div className="md:w-two-column flex flex-col gap-4 rounded-lg border border-neutral-300 p-4 2xl:max-w-full dark:border-neutral-600">
-      <div className="flex justify-between text-sm font-semibold">
-        <span>{date ? new Date(date).toLocaleDateString() : "—"}</span>
-        <span>{duration ? formatDuration(duration) : ""}</span>
+    <article className="flex flex-col items-start rounded-xl bg-neutral-100 p-5 dark:bg-neutral-800">
+      <div className="preview-metadata mb-2 flex items-start justify-between gap-3">
+        <time dateTime={publicationDate?.toISOString()}>
+          {publicationDate
+            ? publicationDate.toLocaleDateString(undefined, {
+                weekday: "short",
+                month: "short",
+                day: "numeric",
+                year: "numeric",
+                timeZone,
+              })
+            : "—"}
+        </time>
+        {duration !== undefined && (
+          <span className="inline-flex shrink-0 items-center gap-1.5">
+            {formatDuration(duration)}
+          </span>
+        )}
       </div>
-      <span className="text-md font-semibold">{title}</span>
-    </div>
+      <h3 className="text-podmod-ink text-lg leading-tight font-semibold dark:text-neutral-100">
+        {title}
+      </h3>
+    </article>
   );
 };
 

@@ -1,77 +1,93 @@
+import { useEffect, useMemo, useState } from "react";
 import { applyMods } from "@shared/modService";
 import getValue from "@shared/utils/getValue";
 import parseDuration from "@shared/utils/parseDuration";
 import EpisodeCard from "./EpisodeCard";
+import FeedPreviewHeader from "./FeedPreviewHeader";
 import type { FeedData } from "@shared/types/FeedData";
 import type { ModConfig } from "@shared/types/ModConfig";
 
 type FeedPreviewProps = {
   modConfig: ModConfig | undefined;
   sourceFeedData: FeedData | undefined;
+  loading?: boolean;
+  blocked?: boolean;
 };
 
-const FeedPreview = ({ modConfig, sourceFeedData }: FeedPreviewProps) => {
+const FeedPreview = ({ modConfig, sourceFeedData, loading, blocked }: FeedPreviewProps) => {
+  const [visibleCount, setVisibleCount] = useState(50);
+  const configKey = JSON.stringify(modConfig);
+  useEffect(() => setVisibleCount(50), [configKey, sourceFeedData]);
+  const feedData = useMemo(
+    () => (sourceFeedData && modConfig ? applyMods(sourceFeedData, modConfig) : undefined),
+    [sourceFeedData, configKey],
+  );
+
+  if (blocked) return null;
+
+  if (loading)
+    return (
+      <section aria-busy="true" className="w-full max-w-5xl px-2 py-6 sm:px-6">
+        <div
+          aria-hidden="true"
+          className="grid grid-cols-1 gap-x-8 gap-y-5 motion-safe:animate-pulse md:grid-cols-2"
+        >
+          <div className="flex items-center gap-5">
+            <div className="h-20 w-20 shrink-0 rounded-xl bg-neutral-200 dark:bg-neutral-700" />
+            <div className="flex flex-col gap-2">
+              <div className="h-6 w-3/4 rounded bg-neutral-200 dark:bg-neutral-700" />
+              <div className="h-4 w-2/5 rounded bg-neutral-200 dark:bg-neutral-700" />
+            </div>
+          </div>
+          <div className="h-28 rounded-xl bg-neutral-100 dark:bg-neutral-800" />
+        </div>
+      </section>
+    );
+
   if (!sourceFeedData || !modConfig)
     return (
-      <div className="flex max-w-md flex-col items-center justify-center gap-8 p-6 md:max-w-4xl md:flex-row md:gap-12 2xl:max-w-sm 2xl:flex-col 2xl:gap-8">
-        <div className="relative aspect-square w-7/12 overflow-hidden rounded-lg md:w-1/4 2xl:w-7/12">
-          <img className="h-full w-full" src="/logo.png" alt="Podcast Feed Cover Image" />
-        </div>
-        <div className="flex max-w-fit flex-col items-center gap-4 text-center md:items-start md:text-left 2xl:items-center 2xl:text-center">
-          <h2 className="max-h-36 max-w-88 overflow-hidden text-xl font-semibold text-ellipsis">
-            Modify your podcast feeds
-          </h2>
-          <p className="text-md font-light">Enter a source podcast URL to get started</p>
-        </div>
+      <div className="flex max-w-5xl flex-col px-2 py-6 sm:px-6">
+        <FeedPreviewHeader title="Modify your podcast feeds" />
       </div>
     );
 
-  const feedData = applyMods(sourceFeedData, modConfig);
+  if (!feedData) return null;
 
   const coverImageUrl = feedData.rss.channel["itunes:image"]?._href;
   const feedTitle = getValue(feedData.rss.channel.title);
-  const episodes = feedData.rss.channel.item.sort((a, b) =>
-    a.pubDate && b.pubDate && new Date(a.pubDate).toISOString() > new Date(b.pubDate).toISOString()
-      ? -1
-      : 1,
+  const weekdayMod = modConfig.mods?.find((mod) => mod.type === "day-of-week");
+  const timeZone = weekdayMod?.type === "day-of-week" ? weekdayMod.timeZone : undefined;
+  const episodes = feedData.rss.channel.item.sort(
+    (a, b) => (Date.parse(b.pubDate ?? "") || 0) - (Date.parse(a.pubDate ?? "") || 0),
   );
 
   return (
-    <div className="2xl:h-feed-preview flex max-w-md flex-col items-center gap-12 overflow-y-auto p-6 md:max-w-4xl 2xl:max-w-sm">
-      <div className="flex flex-col items-center justify-center gap-8 md:flex-row md:gap-12 2xl:flex-col 2xl:gap-8">
-        <div className="md:w-two-column flex justify-center md:justify-end 2xl:max-w-full 2xl:justify-center">
-          <div className="relative aspect-square w-7/12 overflow-hidden rounded-lg md:w-1/2 2xl:w-7/12">
-            <img
-              className="h-full w-full"
-              src={coverImageUrl ?? "/logo.png"}
-              alt="Podcast Feed Cover Image"
-            />
-          </div>
-        </div>
-        <div className="md:w-two-column flex flex-col items-center gap-4 text-center md:items-start md:text-left 2xl:max-w-full 2xl:items-center 2xl:text-center">
-          <h2 className="max-h-36 max-w-88 overflow-hidden text-xl font-semibold text-ellipsis">
-            {feedTitle}
-          </h2>
-          <p className="text-md font-light">
-            {episodes.length === 1
-              ? "1 Episode"
-              : episodes.length === 0
-                ? "No Episodes"
-                : `${episodes.length} Episodes`}
-          </p>
-        </div>
+    <div className="flex max-w-5xl flex-col items-center gap-8 px-2 py-6 sm:px-6">
+      <div className="grid w-full grid-cols-1 items-stretch gap-x-8 gap-y-5 md:grid-cols-2">
+        <FeedPreviewHeader
+          title={feedTitle}
+          imageUrl={coverImageUrl}
+          episodeCount={episodes.length}
+          filteredCount={sourceFeedData.rss.channel.item.length - episodes.length}
+        />
+        {episodes.slice(0, visibleCount).map((episode) => (
+          <EpisodeCard
+            key={episode["podmod-key"]}
+            title={getValue(episode.title)}
+            date={episode.pubDate}
+            duration={parseDuration(episode["itunes:duration"])}
+            timeZone={timeZone}
+          />
+        ))}
       </div>
-      {episodes.length > 0 && (
-        <div className="flex flex-wrap justify-between gap-8">
-          {episodes.map((episode) => (
-            <EpisodeCard
-              key={episode["podmod-key"]}
-              title={getValue(episode.title)}
-              date={episode.pubDate}
-              duration={parseDuration(episode["itunes:duration"])}
-            />
-          ))}
-        </div>
+      {episodes.length > visibleCount && (
+        <button
+          type="button"
+          className="text-podmod rounded-md border border-neutral-300 px-4 py-2 text-sm font-semibold dark:border-neutral-600"
+          onClick={() => setVisibleCount((count) => count + 50)}
+        >
+          Show more episodes ({visibleCount} of {episodes.length})
+        </button>
       )}
     </div>
   );

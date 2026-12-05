@@ -5,10 +5,10 @@
   "type": "module",
   "packageManager": "bun@1.4.4",
   "scripts": {
-    "dev": "bun run src/index.ts",
+    "dev": "bun run scripts/dev.ts",
     "build": "cd ui && bun run build",
     "start": "bun run src/index.ts",
-    "lint": "tsc --noEmit && cd ui && bun run typecheck && cd .. && prettier --check . && eslint src ui/src eslint.config.mjs",
+    "lint": "tsc --noEmit && cd ui && bun run typecheck && cd .. && prettier --check . && eslint src scripts ui/src eslint.config.mjs",
     "prettier": "prettier --write ."
   },
   "dependencies": {
