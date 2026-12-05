@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { applyMods } from "@shared/modService";
 import getValue from "@shared/utils/getValue";
 import parseDuration from "@shared/utils/parseDuration";
+import decodeEntities from "@ui/utils/decodeEntities";
 import EpisodeCard from "./EpisodeCard";
 import FeedPreviewHeader from "./FeedPreviewHeader";
 import type { FeedData } from "@shared/types/FeedData";
@@ -54,7 +55,7 @@ const FeedPreview = ({ modConfig, sourceFeedData, loading, blocked }: FeedPrevie
   if (!feedData) return null;
 
   const coverImageUrl = feedData.rss.channel["itunes:image"]?._href;
-  const feedTitle = getValue(feedData.rss.channel.title);
+  const feedTitle = decodeEntities(getValue(feedData.rss.channel.title));
   const weekdayMod = modConfig.mods?.find((mod) => mod.type === "day-of-week");
   const timeZone = weekdayMod?.type === "day-of-week" ? weekdayMod.timeZone : undefined;
   const episodes = feedData.rss.channel.item.sort(
@@ -73,10 +74,11 @@ const FeedPreview = ({ modConfig, sourceFeedData, loading, blocked }: FeedPrevie
         {episodes.slice(0, visibleCount).map((episode) => (
           <EpisodeCard
             key={episode["podmod-key"]}
-            title={getValue(episode.title)}
+            title={decodeEntities(getValue(episode.title))}
             date={episode.pubDate}
             duration={parseDuration(episode["itunes:duration"])}
             timeZone={timeZone}
+            video={episode.enclosure?._type?.trim().toLowerCase().startsWith("video/")}
           />
         ))}
       </div>

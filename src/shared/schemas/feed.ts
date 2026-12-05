@@ -12,6 +12,7 @@ const item = z
     enclosure: z
       .object({
         _url: z.string().optional(),
+        _type: z.string().optional(),
       })
       .passthrough()
       .optional(),
