@@ -1,3 +1,5 @@
+import env from "../../env";
+
 class InvalidOriginError extends Error {}
 
 const parseOrigin = (value: string) => {
@@ -21,8 +23,8 @@ const parseOrigin = (value: string) => {
 
 const getPublicOrigin = (request: Request) => {
   const url = new URL(request.url);
-  const forwardedHost = request.headers.get("x-forwarded-host");
-  const forwardedProtocol = request.headers.get("x-forwarded-proto");
+  const forwardedHost = env.TRUST_PROXY ? request.headers.get("x-forwarded-host") : null;
+  const forwardedProtocol = env.TRUST_PROXY ? request.headers.get("x-forwarded-proto") : null;
   const host = forwardedHost?.split(",")[0]?.trim() || request.headers.get("host") || url.host;
   const protocol = forwardedProtocol?.split(",")[0]?.trim() || url.protocol.slice(0, -1);
 

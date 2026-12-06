@@ -13,8 +13,12 @@
   },
   "dependencies": {
     "fast-xml-parser": "5.8.0",
+    "guarded-fetch": "0.3.0",
     "hono": "4.13.11",
+    "lru-cache": "11.5.4",
+    "p-limit": "7.3.3",
     "superjson": "2.2.1",
+    "undici": "7.30.1",
     "zod": "4.6.6"
   },
   "devDependencies": {

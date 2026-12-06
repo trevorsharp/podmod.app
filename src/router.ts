@@ -1,19 +1,43 @@
 import { Hono } from "hono";
 import { serveStatic } from "hono/bun";
+import { bodyLimit } from "hono/body-limit";
+import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
+import { maxSourceFeeds } from "./shared/schemas/sources";
 import env from "./env";
 import { decompressModConfig } from "./server/services/compressionService";
-import { buildFeed, fetchFeedData, SourceFeedError } from "./server/services/feedService";
-import { applyMods } from "./shared/modService";
+import { fetchFeedData, SourceFeedError } from "./server/services/feedService";
+import { processFeed, FeedProcessingError } from "./server/services/feedProcessingService";
+import { CapacityError, createWorkloadLimit } from "./server/services/workloadService";
 import { getPublicOrigin, InvalidOriginError } from "./server/services/originService";
 
 const router = new Hono();
+const limitRequests = createWorkloadLimit(8, 0);
+
+router.onError((error, context) => {
+  context.header("Cache-Control", "no-store");
+  if (error instanceof CapacityError) {
+    context.header("Retry-After", "10");
+    return context.text(error.message, 503);
+  }
+  if (error instanceof InvalidOriginError) return context.text(error.message, 400);
+  if (error instanceof SourceFeedError) {
+    return context.json({ message: error.reason, sourceUrl: error.sourceUrl }, 422);
+  }
+  if (error instanceof FeedProcessingError) return context.text(error.message, 422);
+  if (error instanceof HTTPException) return error.getResponse();
+  console.error("Unexpected request failure", error);
+  return context.text("Could not process this request.", 500);
+});
 
 if (env.LOG_REQUESTS) {
   router.use(async (context, next) => {
     const startedAt = performance.now();
     const { method, url } = context.req;
-    const { pathname } = new URL(url);
+    const rawPath = new URL(url).pathname;
+    const pathname = /^\/[^/]+\/feed$/.test(rawPath)
+      ? "/:feedId/feed"
+      : rawPath.replace(/^\/[\da-f]+$/i, "/:feedId");
 
     console.info(`Request started ${method} ${pathname}`);
 
@@ -29,33 +53,39 @@ if (env.LOG_REQUESTS) {
 router.get("/", serveStatic({ path: `${env.UI_FOLDER_PATH}/index.html` }));
 router.get("/*", serveStatic({ root: env.UI_FOLDER_PATH }));
 
-router.post("/api/source-feed-data", async (context) => {
-  try {
-    const body = (await context.req.json()) as unknown;
+router.use("/api/source-feed-data", bodyLimit({ maxSize: 1024 * 1024 }));
+
+router.post("/api/source-feed-data", (context) =>
+  limitRequests(async () => {
+    context.header("Cache-Control", "no-store");
+    let body: unknown;
+    try {
+      body = await context.req.json();
+    } catch {
+      return context.text("Bad Request - Invalid JSON", 400);
+    }
     const { data: urls, error } = z
       .array(z.url({ protocol: /^https?$/ }))
       .min(1)
+      .max(maxSourceFeeds)
       .safeParse(body);
 
     if (error) {
-      return context.text("Bad Request - Invalid urls", 400);
+      return context.text(
+        `Bad Request - Provide between 1 and ${maxSourceFeeds} valid source URLs`,
+        400,
+      );
     }
 
     const feedData = await fetchFeedData(urls);
 
-    context.header("Cache-Control", "no-store");
     return context.json(feedData);
-  } catch (error) {
-    console.error(error);
-    if (error instanceof SourceFeedError) {
-      return context.json({ message: error.reason, sourceUrl: error.sourceUrl }, 422);
-    }
-    return context.text("Could not load source feeds", 500);
-  }
-});
+  }),
+);
 
-router.get("/:feedId/feed", async (context) => {
-  try {
+router.get("/:feedId/feed", (context) =>
+  limitRequests(async () => {
+    context.header("Cache-Control", "no-store");
     const { feedId } = context.req.param();
     const baseUrl = getPublicOrigin(context.req.raw);
 
@@ -67,22 +97,16 @@ router.get("/:feedId/feed", async (context) => {
 
     const feedData = await fetchFeedData(modConfig.sources, { allowPartial: true });
 
-    const moddedFeedData = applyMods(feedData, modConfig);
-    const feed = buildFeed(moddedFeedData, feedId, baseUrl);
+    const feed = await processFeed({ feed: feedData, modConfig, feedId, baseUrl });
 
     context.header("Cache-Control", "max-age=900");
-    context.header("Vary", "X-Forwarded-Host, X-Forwarded-Proto");
+    if (env.TRUST_PROXY) {
+      context.header("Vary", "X-Forwarded-Host, X-Forwarded-Proto");
+    }
     context.header("Content-Type", "application/rss+xml");
     return context.body(feed);
-  } catch (error) {
-    console.error(error);
-    if (error instanceof InvalidOriginError) return context.text(error.message, 400);
-    return context.text(
-      error instanceof SourceFeedError ? error.message : "Could not build this feed.",
-      error instanceof SourceFeedError ? 422 : 500,
-    );
-  }
-});
+  }),
+);
 
 router.all("/api/*", (context) => context.text("API route not found", 404));
 router.get("/*", serveStatic({ path: `${env.UI_FOLDER_PATH}/index.html` }));

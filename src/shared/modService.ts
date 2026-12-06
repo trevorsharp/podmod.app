@@ -5,22 +5,6 @@ import type { FeedData } from "@shared/types/FeedData";
 import type { FeedItem } from "@shared/types/FeedItem";
 import type { ModConfig } from "@shared/types/ModConfig";
 
-declare global {
-  interface String {
-    replaceRegex(regex: RegExp, replacementText: string): string;
-  }
-}
-
-Object.defineProperty(String.prototype, "replaceRegex", {
-  value: function (regex: RegExp, replacementText: string) {
-    return regex.global
-      ? (this as string).replaceAll(regex, replacementText)
-      : (this as string).replace(regex, replacementText);
-  },
-  writable: true,
-  configurable: true,
-});
-
 const applyMods = (feed: FeedData, modConfig: ModConfig) => {
   const newFeed = superjson.deserialize<FeedData>(superjson.serialize(feed));
 
@@ -63,7 +47,7 @@ const applyMods = (feed: FeedData, modConfig: ModConfig) => {
       channel.item = channel.item.map((item) =>
         updateTitle(
           item,
-          getValue(item.title).replaceRegex(
+          getValue(item.title).replace(
             new RegExp(mod.text.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&"), "ig"),
             mod.replace,
           ),
@@ -74,7 +58,7 @@ const applyMods = (feed: FeedData, modConfig: ModConfig) => {
       channel.item = channel.item.map((item) =>
         updateTitle(
           item,
-          getValue(item.title).replaceRegex(
+          getValue(item.title).replace(
             new RegExp(mod.text.replace(/[-/\\^$*+?.()|[\]{}]/g, "\\$&"), "ig"),
             "",
           ),
@@ -83,12 +67,12 @@ const applyMods = (feed: FeedData, modConfig: ModConfig) => {
 
     if (mod.type === "prepend-text")
       channel.item = channel.item.map((item) =>
-        updateTitle(item, getValue(item.title).replaceRegex(new RegExp("^", "ig"), `${mod.text} `)),
+        updateTitle(item, getValue(item.title).replace(new RegExp("^", "ig"), `${mod.text} `)),
       );
 
     if (mod.type === "append-text")
       channel.item = channel.item.map((item) =>
-        updateTitle(item, getValue(item.title).replaceRegex(new RegExp("$", "ig"), ` ${mod.text}`)),
+        updateTitle(item, getValue(item.title).replace(new RegExp("$", "ig"), ` ${mod.text}`)),
       );
 
     if (mod.type === "matches-regex")
@@ -100,16 +84,13 @@ const applyMods = (feed: FeedData, modConfig: ModConfig) => {
       channel.item = channel.item.map((item) =>
         updateTitle(
           item,
-          getValue(item.title).replaceRegex(new RegExp(mod.regex, mod.regexFlags), mod.replace),
+          getValue(item.title).replace(new RegExp(mod.regex, mod.regexFlags), mod.replace),
         ),
       );
 
     if (mod.type === "remove-regex")
       channel.item = channel.item.map((item) =>
-        updateTitle(
-          item,
-          getValue(item.title).replaceRegex(new RegExp(mod.regex, mod.regexFlags), ""),
-        ),
+        updateTitle(item, getValue(item.title).replace(new RegExp(mod.regex, mod.regexFlags), "")),
       );
 
     if (mod.type === "minimum-duration")
