@@ -1,7 +1,9 @@
 import { Hono } from "hono";
 import { serveStatic } from "hono/bun";
+import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import env from "./env";
+import { maxSourceFeeds } from "./shared/schemas/sources";
 import { decompressModConfig } from "./server/services/compressionService";
 import { buildFeed, fetchFeedData, SourceFeedError } from "./server/services/feedService";
 import { applyMods } from "./shared/modService";
@@ -29,12 +31,15 @@ if (env.LOG_REQUESTS) {
 router.get("/", serveStatic({ path: `${env.UI_FOLDER_PATH}/index.html` }));
 router.get("/*", serveStatic({ root: env.UI_FOLDER_PATH }));
 
+router.use("/api/source-feed-data", bodyLimit({ maxSize: 1024 * 1024 }));
+
 router.post("/api/source-feed-data", async (context) => {
   try {
     const body = (await context.req.json()) as unknown;
     const { data: urls, error } = z
       .array(z.url({ protocol: /^https?$/ }))
       .min(1)
+      .max(maxSourceFeeds)
       .safeParse(body);
 
     if (error) {
@@ -46,6 +51,7 @@ router.post("/api/source-feed-data", async (context) => {
     context.header("Cache-Control", "no-store");
     return context.json(feedData);
   } catch (error) {
+    if (error instanceof SyntaxError) return context.text("Bad Request - Invalid JSON", 400);
     console.error(error);
     if (error instanceof SourceFeedError) {
       return context.json({ message: error.reason, sourceUrl: error.sourceUrl }, 422);

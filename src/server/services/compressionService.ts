@@ -7,7 +7,11 @@ const maxDecompressedConfigBytes = 1024 * 1024;
 
 const decompressModConfig = (compressedText: string): ModConfig | undefined => {
   try {
-    if (compressedText.length % 2 !== 0 || !/^[\da-f]+$/i.test(compressedText)) {
+    if (
+      compressedText.length > maxCompressedConfigBytes * 2 ||
+      compressedText.length % 2 !== 0 ||
+      !/^[\da-f]+$/i.test(compressedText)
+    ) {
       return undefined;
     }
 

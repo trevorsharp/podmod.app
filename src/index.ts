@@ -13,6 +13,7 @@ Bun.serve({
   port: env.PORT,
   fetch: router.fetch,
   idleTimeout: 120,
+  maxRequestBodySize: 1024 * 1024,
 });
 
 console.log(`podmod.app API is running on port ${env.PORT}`);
