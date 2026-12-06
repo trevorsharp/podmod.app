@@ -8,7 +8,7 @@ import env from "./env";
 import { decompressModConfig } from "./server/services/compressionService";
 import { fetchFeedData, renderFeed, SourceFeedError } from "./server/services/feedService";
 import { FeedProcessingError } from "./server/services/feedProcessingService";
-import { SourceUnavailableError } from "./server/services/originCircuitService";
+import { SourceUnavailableError } from "./server/services/sourceErrors";
 import { CapacityError, createWorkloadLimit } from "./server/services/workloadService";
 import { getPublicOrigin, InvalidOriginError } from "./server/services/originService";
 import {

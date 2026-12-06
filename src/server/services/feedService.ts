@@ -1,7 +1,7 @@
 import { sourceFeedCache, SourceFeedError } from "./sourceFeedService";
 import { mergeFeeds, parseFeed } from "./xmlService";
-import { CapacityError, waitForSharedWork } from "./workloadService";
-import { SourceUnavailableError } from "./originCircuitService";
+import { CapacityError, createWorkloadLimit, waitForWork } from "./workloadService";
+import { SourceUnavailableError } from "./sourceErrors";
 import { decompressModConfig } from "./compressionService";
 import { processFeedDetailed, FeedProcessingError } from "./feedProcessingService";
 import type { FeedData } from "@shared/types/FeedData";
@@ -26,9 +26,8 @@ type FeedContext = {
   controller: AbortController;
   origin?: string;
   chain: Set<string>;
-  nested: Map<string, Promise<{ text: string; bytes: number }>>;
-  dependencies: Map<string, Set<string>>;
-  nestedBytes: { value: number };
+  bytes: { input: number; nested: number };
+  limitSources: ReturnType<typeof createWorkloadLimit>;
   stats: FeedStats;
 };
 
@@ -52,9 +51,8 @@ const createFeedService = ({
       controller,
       origin,
       chain: new Set(feedId ? [feedId.toLowerCase()] : []),
-      nested: new Map(),
-      dependencies: new Map(),
-      nestedBytes: { value: 0 },
+      bytes: { input: 0, nested: 0 },
+      limitSources: createWorkloadLimit(maxConcurrentSourceFetches, maxExpandedSources),
       stats: {
         sourceLoads: 0,
         nestedFeeds: 0,
@@ -84,55 +82,44 @@ const createFeedService = ({
     const feedId = match?.[1];
     if (context.origin && target.origin === context.origin && feedId) {
       const identity = feedId.toLowerCase();
-      const parent = [...context.chain].at(-1);
-      const pendingIds = [identity];
-      const visited = new Set<string>();
-      let cyclic = context.chain.has(identity);
-      while (pendingIds.length) {
-        const id = pendingIds.pop();
-        if (!id || visited.has(id)) continue;
-        if (id === parent) cyclic = true;
-        visited.add(id);
-        pendingIds.push(...(context.dependencies.get(id) ?? []));
-      }
-      if (cyclic || context.chain.size >= maxNestedDepth) {
+      if (context.chain.has(identity) || context.chain.size >= maxNestedDepth) {
         throw new SourceFeedError("Nested feed dependency is cyclic or too deep.", {
           sourceUrl: url,
         });
       }
-      if (parent) {
-        const children = context.dependencies.get(parent) ?? new Set<string>();
-        children.add(identity);
-        context.dependencies.set(parent, children);
-      }
       context.stats.nestedFeeds++;
-      let pending = context.nested.get(feedId);
-      if (!pending) {
-        const childConfig = decode(feedId);
-        if (!childConfig) throw new SourceFeedError("Invalid nested feed id.", { sourceUrl: url });
-        const childContext = { ...context, chain: new Set([...context.chain, identity]) };
-        pending = render(childConfig, feedId, context.origin, childContext).then((result) => {
-          const bytes = Buffer.byteLength(result.feed);
-          context.nestedBytes.value += bytes;
-          if (context.nestedBytes.value > maxCombinedFeedSizeBytes) {
-            const error = new SourceFeedError("Nested feeds are too large to load together.");
-            context.controller.abort(error);
-            throw error;
-          }
-          return { text: result.feed, bytes };
-        });
-        context.nested.set(feedId, pending);
+      const childConfig = decode(feedId);
+      if (!childConfig) throw new SourceFeedError("Invalid nested feed id.", { sourceUrl: url });
+      const childContext = { ...context, chain: new Set([...context.chain, identity]) };
+      const result = await render(childConfig, feedId, context.origin, childContext);
+      const bytes = Buffer.byteLength(result.feed);
+      context.bytes.nested += bytes;
+      if (context.bytes.nested > maxCombinedFeedSizeBytes) {
+        const error = new SourceFeedError("Nested feeds are too large to load together.");
+        context.controller.abort(error);
+        throw error;
       }
-      return waitForSharedWork(pending, context.controller.signal);
+      return { text: result.feed, bytes };
     }
-    return waitForSharedWork(
-      loadSource(url, {
-        allowStale,
-        onStatus: (status) => {
-          if (status === "hit") context.stats.cacheHits++;
-          if (status === "shared") context.stats.sharedFetches++;
-          if (status === "stale") context.stats.staleSources++;
-        },
+    return waitForWork(
+      context.limitSources(() => {
+        context.controller.signal.throwIfAborted();
+        return loadSource(url, {
+          allowStale,
+          signal: context.controller.signal,
+          onBytes: (bytes) => {
+            context.bytes.input += bytes;
+            if (context.bytes.input > maxCombinedFeedSizeBytes) {
+              const error = new SourceFeedError("Source feeds are too large to load together.");
+              context.controller.abort(error);
+              throw error;
+            }
+          },
+          onStatus: (status) => {
+            if (status === "hit") context.stats.cacheHits++;
+            if (status === "stale") context.stats.staleSources++;
+          },
+        });
       }),
       context.controller.signal,
     );
@@ -141,7 +128,6 @@ const createFeedService = ({
   const fetchBatch = async (urls: string[], allowPartial: boolean, context: FeedContext) => {
     const feeds: Array<FeedData | undefined> = [];
     let nextIndex = 0;
-    let bytes = 0;
     let firstError: unknown;
     const worker = async () => {
       while (nextIndex < urls.length && !context.controller.signal.aborted) {
@@ -151,13 +137,7 @@ const createFeedService = ({
         try {
           const source = await load(url, allowPartial, context);
           context.controller.signal.throwIfAborted();
-          bytes += source.bytes;
-          if (bytes > maxCombinedFeedSizeBytes) {
-            const error = new SourceFeedError("Source feeds are too large to load together.");
-            context.controller.abort(error);
-            throw error;
-          }
-          const feed = parseFeed(source.text);
+          const feed = "parsed" in source && source.parsed ? source.parsed : parseFeed(source.text);
           if (!feed)
             throw new SourceFeedError("Not a supported RSS podcast feed", { sourceUrl: url });
           feeds[index] = feed;
@@ -167,12 +147,6 @@ const createFeedService = ({
           if (error instanceof SourceUnavailableError) {
             context.stats.backoffSkips++;
             firstError = error;
-          }
-          if (error instanceof SourceFeedError) bytes += error.bytesRead;
-          if (bytes > maxCombinedFeedSizeBytes) {
-            context.controller.abort(
-              new SourceFeedError("Source feeds are too large to load together."),
-            );
           }
           if (!allowPartial) throw error;
         }
@@ -205,7 +179,7 @@ const createFeedService = ({
     const feed = await fetchBatch(config.sources, true, context);
     const fetchMs = Math.round(performance.now() - startedAt);
     const inputItems = feed.rss.channel.item.length;
-    const result = await waitForSharedWork(
+    const result = await waitForWork(
       process({ feed, modConfig: config, feedId, baseUrl: origin }, context.controller.signal),
       context.controller.signal,
     );

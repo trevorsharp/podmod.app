@@ -4,7 +4,7 @@ import env from "../../env";
 import { renderFeed, SourceFeedError } from "./feedService";
 import { decompressModConfig } from "./compressionService";
 import { FeedProcessingError } from "./feedProcessingService";
-import { SourceUnavailableError } from "./originCircuitService";
+import { SourceUnavailableError } from "./sourceErrors";
 import { CapacityError, createWorkloadLimit } from "./workloadService";
 
 const shadowJobSchema = z

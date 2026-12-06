@@ -20,8 +20,11 @@ const createWorkloadLimit = (concurrency: number, maxQueued: number) => {
   return Object.assign(run, { tryRun });
 };
 
-const waitForSharedWork = <T>(work: Promise<T>, signal: AbortSignal): Promise<T> => {
-  if (signal.aborted) return Promise.reject(signal.reason);
+const waitForWork = <T>(work: Promise<T>, signal: AbortSignal): Promise<T> => {
+  if (signal.aborted) {
+    void work.catch(() => undefined);
+    return Promise.reject(signal.reason);
+  }
 
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason);
@@ -30,4 +33,4 @@ const waitForSharedWork = <T>(work: Promise<T>, signal: AbortSignal): Promise<T>
   });
 };
 
-export { CapacityError, createWorkloadLimit, waitForSharedWork };
+export { CapacityError, createWorkloadLimit, waitForWork };

@@ -1,6 +1,6 @@
 import { Worker } from "node:worker_threads";
 import env from "../../env";
-import { createWorkloadLimit, waitForSharedWork } from "./workloadService";
+import { createWorkloadLimit, waitForWork } from "./workloadService";
 import type { FeedJob, FeedResult, ProcessedFeed } from "../workers/feedWorker";
 
 const limitProcessing = createWorkloadLimit(2, 32);
@@ -62,7 +62,7 @@ const processFeedDetailed = (job: FeedJob, signal?: AbortSignal) => {
       worker.postMessage(job);
     });
   });
-  return signal ? waitForSharedWork(work, signal) : work;
+  return signal ? waitForWork(work, signal) : work;
 };
 
 const processFeed = async (job: FeedJob, signal?: AbortSignal) =>
