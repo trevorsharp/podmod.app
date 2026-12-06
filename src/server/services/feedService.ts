@@ -1,9 +1,8 @@
-import { sourceFeedCache, SourceFeedError } from "./sourceFeedService";
+import { sourceFeedCache, SourceFeedError, SourceUnavailableError } from "./sourceFeedService";
 import { mergeFeeds, parseFeed } from "./xmlService";
 import { CapacityError, createWorkloadLimit, waitForWork } from "./workloadService";
-import { SourceUnavailableError } from "./sourceErrors";
 import { decompressModConfig } from "./compressionService";
-import { processFeedDetailed, FeedProcessingError } from "./feedProcessingService";
+import { processFeed, FeedProcessingError } from "./feedProcessingService";
 import type { FeedData } from "@shared/types/FeedData";
 import type { ModConfig } from "@shared/types/ModConfig";
 
@@ -17,7 +16,7 @@ type FeedStats = {
   sourceLoads: number;
   nestedFeeds: number;
   cacheHits: number;
-  sharedFetches: number;
+  failedSources: number;
   staleSources: number;
   backoffSkips: number;
 };
@@ -33,7 +32,7 @@ type FeedContext = {
 
 const createFeedService = ({
   loadSource = sourceFeedCache.load,
-  process = processFeedDetailed,
+  process = processFeed,
   decode = decompressModConfig,
   timeoutMs = feedBatchTimeoutMs,
 } = {}) => {
@@ -57,13 +56,13 @@ const createFeedService = ({
         sourceLoads: 0,
         nestedFeeds: 0,
         cacheHits: 0,
-        sharedFetches: 0,
+        failedSources: 0,
         staleSources: 0,
         backoffSkips: 0,
       },
     };
     try {
-      return await operation(context);
+      return await waitForWork(operation(context), controller.signal);
     } finally {
       clearTimeout(timeout);
       controller.abort();
@@ -99,30 +98,38 @@ const createFeedService = ({
         context.controller.abort(error);
         throw error;
       }
-      return { text: result.feed, bytes };
+      return { text: result.feed };
     }
-    return waitForWork(
-      context.limitSources(() => {
-        context.controller.signal.throwIfAborted();
-        return loadSource(url, {
-          allowStale,
-          signal: context.controller.signal,
-          onBytes: (bytes) => {
-            context.bytes.input += bytes;
-            if (context.bytes.input > maxCombinedFeedSizeBytes) {
-              const error = new SourceFeedError("Source feeds are too large to load together.");
-              context.controller.abort(error);
-              throw error;
-            }
-          },
-          onStatus: (status) => {
-            if (status === "hit") context.stats.cacheHits++;
-            if (status === "stale") context.stats.staleSources++;
-          },
-        });
-      }),
-      context.controller.signal,
-    );
+    try {
+      return await waitForWork(
+        context.limitSources(() => {
+          context.controller.signal.throwIfAborted();
+          return loadSource(url, {
+            allowStale,
+            signal: context.controller.signal,
+            onBytes: (bytes) => {
+              context.bytes.input += bytes;
+              if (context.bytes.input > maxCombinedFeedSizeBytes) {
+                const error = new SourceFeedError("Source feeds are too large to load together.");
+                context.controller.abort(error);
+                throw error;
+              }
+            },
+            onStatus: (status) => {
+              if (status === "hit") context.stats.cacheHits++;
+              if (status === "stale") context.stats.staleSources++;
+            },
+          });
+        }),
+        context.controller.signal,
+      );
+    } catch (error) {
+      if (!context.controller.signal.aborted && !(error instanceof CapacityError)) {
+        context.stats.failedSources++;
+        if (error instanceof SourceUnavailableError) context.stats.backoffSkips++;
+      }
+      throw error;
+    }
   };
 
   const fetchBatch = async (urls: string[], allowPartial: boolean, context: FeedContext) => {
@@ -145,7 +152,6 @@ const createFeedService = ({
           if (error instanceof CapacityError || error instanceof FeedProcessingError) throw error;
           firstError ??= error;
           if (error instanceof SourceUnavailableError) {
-            context.stats.backoffSkips++;
             firstError = error;
           }
           if (!allowPartial) throw error;
@@ -158,11 +164,7 @@ const createFeedService = ({
     if (context.controller.signal.aborted) throw context.controller.signal.reason;
     const [firstFeed, ...otherFeeds] = feeds.filter((feed): feed is FeedData => feed !== undefined);
     if (!firstFeed) {
-      if (
-        firstError instanceof SourceFeedError ||
-        firstError instanceof SourceUnavailableError ||
-        firstError instanceof CapacityError
-      )
+      if (firstError instanceof SourceFeedError || firstError instanceof SourceUnavailableError)
         throw firstError;
       throw new SourceFeedError("Could not load source feeds");
     }
@@ -179,11 +181,19 @@ const createFeedService = ({
     const feed = await fetchBatch(config.sources, true, context);
     const fetchMs = Math.round(performance.now() - startedAt);
     const inputItems = feed.rss.channel.item.length;
-    const result = await waitForWork(
-      process({ feed, modConfig: config, feedId, baseUrl: origin }, context.controller.signal),
+    const processingStartedAt = performance.now();
+    const result = await process(
+      { feed, modConfig: config, feedId, baseUrl: origin },
       context.controller.signal,
     );
-    return { ...result, fetchMs, inputItems, stats: { ...context.stats } };
+    return {
+      ...result,
+      fetchMs,
+      processingMs: Math.round(performance.now() - processingStartedAt),
+      inputItems,
+      inputBytes: context.bytes.input,
+      stats: { ...context.stats },
+    };
   };
 
   const fetchFeedData = (
@@ -200,4 +210,3 @@ const createFeedService = ({
 const { fetchFeedData, renderFeed } = createFeedService();
 
 export { createFeedService, fetchFeedData, renderFeed, SourceFeedError };
-export type { FeedStats };

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Hono } from "hono";
 import { serveStatic } from "hono/bun";
 import { bodyLimit } from "hono/body-limit";
@@ -8,16 +9,17 @@ import env from "./env";
 import { decompressModConfig } from "./server/services/compressionService";
 import { fetchFeedData, renderFeed, SourceFeedError } from "./server/services/feedService";
 import { FeedProcessingError } from "./server/services/feedProcessingService";
-import { SourceUnavailableError } from "./server/services/sourceErrors";
+import { SourceUnavailableError } from "./server/services/sourceFeedService";
 import { CapacityError, createWorkloadLimit } from "./server/services/workloadService";
 import { getPublicOrigin, InvalidOriginError } from "./server/services/originService";
-import {
-  isShadowAuthorized,
-  shadowJobSchema,
-  submitShadowJob,
-} from "./server/services/shadowService";
 
-const router = new Hono();
+type RequestMetrics = Omit<Awaited<ReturnType<typeof renderFeed>>, "feed"> & {
+  sourceCount: number;
+};
+
+const router = new Hono<{
+  Variables: { feedRef: string; feedMetrics: RequestMetrics };
+}>();
 const limitRequests = createWorkloadLimit(env.MAX_CONCURRENT_REQUESTS, env.MAX_QUEUED_REQUESTS);
 
 router.onError((error, context) => {
@@ -42,44 +44,31 @@ router.onError((error, context) => {
 
 if (env.LOG_REQUESTS) {
   router.use(async (context, next) => {
+    if (context.req.path !== "/api/source-feed-data" && !/^\/[^/]+\/feed$/.test(context.req.path))
+      return next();
     const startedAt = performance.now();
-    const { method, url } = context.req;
-    const rawPath = new URL(url).pathname;
-    const pathname = /^\/[^/]+\/feed$/.test(rawPath)
-      ? "/:feedId/feed"
-      : rawPath.replace(/^\/[\da-f]+$/i, "/:feedId");
-
-    console.info(`Request started ${method} ${pathname}`);
-
     try {
       await next();
     } finally {
-      const durationMs = Math.round(performance.now() - startedAt);
-      console.info(`Request finished ${method} ${pathname} ${context.res.status} ${durationMs}ms`);
+      console.info(
+        JSON.stringify({
+          event: "request.finished",
+          timestamp: new Date().toISOString(),
+          method: context.req.method,
+          route: context.req.routePath,
+          status: context.res.status,
+          durationMs: Math.round(performance.now() - startedAt),
+          feedRef: context.get("feedRef"),
+          ...context.get("feedMetrics"),
+          rssBytes: process.memoryUsage.rss(),
+        }),
+      );
     }
   });
 }
 
 router.get("/", serveStatic({ path: `${env.UI_FOLDER_PATH}/index.html` }));
 router.get("/*", serveStatic({ root: env.UI_FOLDER_PATH }));
-
-router.post("/api/shadow", bodyLimit({ maxSize: 1024 * 1024 }), async (context) => {
-  if (!isShadowAuthorized(context.req.header("authorization")))
-    return context.text("Not found", 404);
-  let body: unknown;
-  try {
-    body = await context.req.json();
-  } catch {
-    return context.text("Invalid JSON", 400);
-  }
-  const { data, success } = shadowJobSchema.safeParse(body);
-  if (!success) return context.text("Invalid shadow job", 400);
-  if (!submitShadowJob(data)) {
-    context.header("Retry-After", "1");
-    return context.text("Shadow queue is full", 503);
-  }
-  return context.body(null, 202);
-});
 
 router.use("/api/source-feed-data", bodyLimit({ maxSize: 1024 * 1024 }));
 
@@ -115,6 +104,9 @@ router.get("/:feedId/feed", (context) =>
   limitRequests(async () => {
     context.header("Cache-Control", "no-store");
     const { feedId } = context.req.param();
+    if (env.LOG_REQUESTS) {
+      context.set("feedRef", createHash("sha256").update(feedId).digest("hex").slice(0, 12));
+    }
     const baseUrl = getPublicOrigin(context.req.raw);
 
     const modConfig = decompressModConfig(feedId);
@@ -123,7 +115,10 @@ router.get("/:feedId/feed", (context) =>
       return context.text("Bad Request - Invalid feed id", 400);
     }
 
-    const { feed } = await renderFeed(modConfig, feedId, baseUrl);
+    const { feed, ...metrics } = await renderFeed(modConfig, feedId, baseUrl);
+    if (env.LOG_REQUESTS) {
+      context.set("feedMetrics", { ...metrics, sourceCount: modConfig.sources.length });
+    }
 
     context.header("Cache-Control", "max-age=900");
     if (env.TRUST_PROXY) {

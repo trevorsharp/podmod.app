@@ -19,7 +19,7 @@ const createWorker = () => {
   return worker;
 };
 
-const processFeedDetailed = (job: FeedJob, signal?: AbortSignal) => {
+const processFeed = (job: FeedJob, signal?: AbortSignal) => {
   if (signal?.aborted) return Promise.reject(signal.reason);
   const work = limitProcessing(() => {
     signal?.throwIfAborted();
@@ -65,7 +65,4 @@ const processFeedDetailed = (job: FeedJob, signal?: AbortSignal) => {
   return signal ? waitForWork(work, signal) : work;
 };
 
-const processFeed = async (job: FeedJob, signal?: AbortSignal) =>
-  (await processFeedDetailed(job, signal)).feed;
-
-export { processFeed, processFeedDetailed, FeedProcessingError };
+export { processFeed, FeedProcessingError };

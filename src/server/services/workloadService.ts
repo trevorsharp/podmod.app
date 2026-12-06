@@ -9,15 +9,12 @@ class CapacityError extends Error {
 const createWorkloadLimit = (concurrency: number, maxQueued: number) => {
   const limit = pLimit(concurrency);
 
-  const tryRun = <T>(operation: () => Promise<T>): Promise<T> | undefined => {
+  return <T>(operation: () => Promise<T>): Promise<T> => {
     if (limit.activeCount + limit.pendingCount >= concurrency + maxQueued) {
-      return undefined;
+      return Promise.reject(new CapacityError());
     }
     return limit(operation);
   };
-  const run = <T>(operation: () => Promise<T>): Promise<T> =>
-    tryRun(operation) ?? Promise.reject(new CapacityError());
-  return Object.assign(run, { tryRun });
 };
 
 const waitForWork = <T>(work: Promise<T>, signal: AbortSignal): Promise<T> => {

@@ -1,10 +1,10 @@
+import { createHash } from "node:crypto";
 import { isGuardedFetchError } from "guarded-fetch";
 import { LRUCache } from "lru-cache";
 import env from "../../env";
 import { parseFeed } from "./xmlService";
 import { CapacityError, createWorkloadLimit, waitForWork } from "./workloadService";
 import { fetchFeedSource } from "./httpService";
-import { SourceTimeoutError, SourceUnavailableError } from "./sourceErrors";
 import type { FeedData } from "@shared/types/FeedData";
 
 const maxFeedSizeBytes = 25 * 1024 * 1024;
@@ -17,34 +17,36 @@ type SourceFeed = {
   validatedAt: number;
   etag?: string;
   lastModified?: string;
-  noStore?: boolean;
 };
 
-type LoadedSourceFeed = SourceFeed & { parsed?: FeedData };
+type LoadedSourceFeed = SourceFeed & { parsed: FeedData };
 type SourceLoadOptions = {
   allowStale?: boolean;
   signal?: AbortSignal;
   onBytes?: (bytes: number) => void;
-  onStatus?: (status: "hit" | "miss" | "stale") => void;
+  onStatus?: (status: "hit" | "stale") => void;
 };
 
 class SourceFeedError extends Error {
   readonly sourceUrl?: string;
   readonly allowStale: boolean;
-  readonly bytesRead: number;
 
   constructor(
     readonly reason: string,
-    {
-      sourceUrl,
-      allowStale = false,
-      bytesRead = 0,
-    }: { sourceUrl?: string; allowStale?: boolean; bytesRead?: number } = {},
+    { sourceUrl, allowStale = false }: { sourceUrl?: string; allowStale?: boolean } = {},
   ) {
     super(reason);
     this.sourceUrl = sourceUrl;
     this.allowStale = allowStale;
-    this.bytesRead = bytesRead;
+  }
+}
+
+class SourceUnavailableError extends Error {
+  constructor(
+    readonly retryAfterSeconds: number,
+    readonly allowStale = true,
+  ) {
+    super("Source temporarily unavailable. Please try again later.");
   }
 }
 
@@ -56,15 +58,14 @@ const createSourceFeedCache = ({
   maxSize = env.SOURCE_CACHE_MAX_MB * 1024 * 1024,
   timeoutMs = feedFetchTimeoutMs,
 } = {}) => {
-  const failures = new LRUCache<
-    string,
-    { error: SourceFeedError; attempts: number; retryAt: number }
-  >({
-    max: 1000,
-    maxSize: 1024 * 1024,
-    sizeCalculation: (_error, url) => url.length * 2 + 512,
-    ttl: 60 * 60 * 1000,
-  });
+  const failures = new LRUCache<string, { allowStale: boolean; attempts: number; retryAt: number }>(
+    {
+      max: 1000,
+      maxSize: 1024 * 1024,
+      sizeCalculation: (_failure, url) => url.length * 2 + 512,
+      ttl: 60 * 60 * 1000,
+    },
+  );
   const cache = new LRUCache<string, SourceFeed>({
     max: 1000,
     maxSize,
@@ -85,7 +86,6 @@ const createSourceFeedCache = ({
     if (!parsed)
       throw new SourceFeedError("Not a supported RSS podcast feed", {
         sourceUrl: url,
-        bytesRead: source.bytes,
       });
     return { ...source, parsed };
   };
@@ -99,16 +99,16 @@ const createSourceFeedCache = ({
     const failure = failures.get(url);
     if (failure && failure.retryAt > now()) {
       throw new SourceUnavailableError(
-        url,
         Math.max(1, Math.ceil((failure.retryAt - now()) / 1000)),
-        failure.error.allowStale,
+        failure.allowStale,
       );
     }
 
     const controller = new AbortController();
+    const startedAt = performance.now();
     const abort = () => controller.abort(options.signal?.reason);
     options.signal?.addEventListener("abort", abort, { once: true });
-    const timeout = setTimeout(() => controller.abort(new SourceTimeoutError()), timeoutMs);
+    const timeout = setTimeout(() => controller.abort(new Error("Request timed out")), timeoutMs);
     try {
       const headers: Record<string, string> = {};
       if (previous?.etag) headers["If-None-Match"] = previous.etag;
@@ -127,7 +127,6 @@ const createSourceFeedCache = ({
           source = {
             ...previous,
             validatedAt: now(),
-            noStore,
             etag: response.headers.get("etag") ?? previous.etag,
             lastModified: response.headers.get("last-modified") ?? previous.lastModified,
           };
@@ -140,7 +139,6 @@ const createSourceFeedCache = ({
           source = {
             ...body,
             validatedAt: now(),
-            noStore,
             etag: response.headers.get("etag") ?? undefined,
             lastModified: response.headers.get("last-modified") ?? undefined,
           };
@@ -151,14 +149,12 @@ const createSourceFeedCache = ({
         else if (response.status !== 304 || cache.peek(url, { allowStale: true }) === previous)
           cache.set(url, source);
         failures.delete(url);
-        options.onStatus?.("miss");
         return loaded;
       } finally {
         await response.body?.cancel().catch(() => undefined);
       }
     } catch (error) {
       if (options.signal?.aborted) throw options.signal.reason;
-      if (error instanceof CapacityError || error instanceof SourceUnavailableError) throw error;
       const reason =
         error instanceof SourceFeedError
           ? error.reason
@@ -171,18 +167,22 @@ const createSourceFeedCache = ({
           error instanceof SourceFeedError
             ? error.allowStale
             : !isGuardedFetchError(error) || ["network_error", "timeout"].includes(error.code),
-        bytesRead: error instanceof SourceFeedError ? error.bytesRead : 0,
       });
       const attempts = Math.min((failures.get(url)?.attempts ?? 0) + 1, 10);
       failures.set(url, {
-        error: sourceError,
+        allowStale: sourceError.allowStale,
         attempts,
         retryAt: now() + Math.min(30_000 * 2 ** (attempts - 1), 300_000),
       });
-      console.warn("Source feed request failed", {
-        code: isGuardedFetchError(error) ? error.code : "source_error",
-        reason,
-      });
+      console.warn(
+        JSON.stringify({
+          event: "source.failed",
+          sourceRef: createHash("sha256").update(url).digest("hex").slice(0, 12),
+          durationMs: Math.round(performance.now() - startedAt),
+          code: isGuardedFetchError(error) ? error.code : "source_error",
+          reason,
+        }),
+      );
       throw sourceError;
     } finally {
       clearTimeout(timeout);
@@ -265,7 +265,6 @@ const readFeedResponse = async (
           : "Could not read this source feed";
     throw new SourceFeedError(reason, {
       allowStale: !(error instanceof SourceFeedError),
-      bytesRead: bytes,
     });
   } finally {
     signal.removeEventListener("abort", abort);
@@ -276,5 +275,4 @@ const readFeedResponse = async (
 
 const sourceFeedCache = createSourceFeedCache();
 
-export { createSourceFeedCache, sourceFeedCache, SourceFeedError };
-export type { LoadedSourceFeed };
+export { createSourceFeedCache, sourceFeedCache, SourceFeedError, SourceUnavailableError };
