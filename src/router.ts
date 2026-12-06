@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { serveStatic } from "hono/bun";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import env from "./env";
 import { decompressModConfig } from "./server/services/compressionService";
@@ -7,21 +8,77 @@ import { buildFeed, fetchFeedData, SourceFeedError } from "./server/services/fee
 import { applyMods } from "./shared/modService";
 import { getPublicOrigin, InvalidOriginError } from "./server/services/originService";
 
-const router = new Hono();
+type RequestMetrics = {
+  requestId: number;
+  method: string;
+  route: string;
+  feedRef?: string;
+  client: string;
+  phase?: string;
+  sourceCount?: number;
+  inputItems?: number;
+  outputItems?: number;
+  fetchMs?: number;
+  modifyMs?: number;
+  buildMs?: number;
+};
+
+const router = new Hono<{ Variables: { metrics: RequestMetrics | undefined } }>();
 
 if (env.LOG_REQUESTS) {
+  let requestId = 0;
+  let inFlightRequests = 0;
+  let inFlightFeeds = 0;
+
   router.use(async (context, next) => {
     const startedAt = performance.now();
     const { method, url } = context.req;
     const { pathname } = new URL(url);
-
-    console.info(`Request started ${method} ${pathname}`);
+    const feedMatch = /^\/([^/]+)\/feed$/.exec(pathname);
+    const feedId = feedMatch?.[1];
+    const userAgent = context.req.header("user-agent") ?? "";
+    const metrics: RequestMetrics = {
+      requestId: ++requestId,
+      method,
+      route: feedMatch ? "/:feedId/feed" : pathname.replace(/^\/[\da-f]+$/i, "/:feedId"),
+      feedRef: feedId ? createHash("sha256").update(feedId).digest("hex").slice(0, 12) : undefined,
+      client: /Podcasts\//i.test(userAgent)
+        ? "apple-podcasts"
+        : /^Bun\//.test(userAgent)
+          ? "bun"
+          : "other",
+    };
+    context.set("metrics", metrics);
+    inFlightRequests++;
+    if (feedMatch) inFlightFeeds++;
+    console.info(
+      JSON.stringify({
+        event: "request.started",
+        timestamp: new Date().toISOString(),
+        ...metrics,
+        inFlightRequests,
+        inFlightFeeds,
+      }),
+    );
 
     try {
       await next();
     } finally {
       const durationMs = Math.round(performance.now() - startedAt);
-      console.info(`Request finished ${method} ${pathname} ${context.res.status} ${durationMs}ms`);
+      inFlightRequests--;
+      if (feedMatch) inFlightFeeds--;
+      console.info(
+        JSON.stringify({
+          event: "request.finished",
+          timestamp: new Date().toISOString(),
+          ...metrics,
+          status: context.res.status,
+          durationMs,
+          rssBytes: process.memoryUsage.rss(),
+          inFlightRequests,
+          inFlightFeeds,
+        }),
+      );
     }
   });
 }
@@ -55,7 +112,9 @@ router.post("/api/source-feed-data", async (context) => {
 });
 
 router.get("/:feedId/feed", async (context) => {
+  const metrics = context.get("metrics");
   try {
+    if (metrics) metrics.phase = "decode";
     const { feedId } = context.req.param();
     const baseUrl = getPublicOrigin(context.req.raw);
 
@@ -65,10 +124,31 @@ router.get("/:feedId/feed", async (context) => {
       return context.text("Bad Request - Invalid feed id", 400);
     }
 
+    if (metrics) {
+      metrics.sourceCount = modConfig.sources.length;
+      metrics.phase = "fetch";
+    }
+    const fetchStartedAt = performance.now();
     const feedData = await fetchFeedData(modConfig.sources, { allowPartial: true });
+    if (metrics) {
+      metrics.fetchMs = Math.round(performance.now() - fetchStartedAt);
+      metrics.inputItems = feedData.rss.channel.item.length;
+      metrics.phase = "modify";
+    }
 
+    const modifyStartedAt = performance.now();
     const moddedFeedData = applyMods(feedData, modConfig);
+    if (metrics) {
+      metrics.modifyMs = Math.round(performance.now() - modifyStartedAt);
+      metrics.outputItems = moddedFeedData.rss.channel.item.length;
+      metrics.phase = "build";
+    }
+    const buildStartedAt = performance.now();
     const feed = buildFeed(moddedFeedData, feedId, baseUrl);
+    if (metrics) {
+      metrics.buildMs = Math.round(performance.now() - buildStartedAt);
+      metrics.phase = "complete";
+    }
 
     context.header("Cache-Control", "max-age=900");
     context.header("Vary", "X-Forwarded-Host, X-Forwarded-Proto");
