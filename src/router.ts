@@ -74,7 +74,10 @@ router.post("/api/shadow", bodyLimit({ maxSize: 1024 * 1024 }), async (context) 
   }
   const { data, success } = shadowJobSchema.safeParse(body);
   if (!success) return context.text("Invalid shadow job", 400);
-  submitShadowJob(data);
+  if (!submitShadowJob(data)) {
+    context.header("Retry-After", "1");
+    return context.text("Shadow queue is full", 503);
+  }
   return context.body(null, 202);
 });
 

@@ -36,6 +36,7 @@ const createFeedService = ({
   loadSource = sourceFeedCache.load,
   process = processFeedDetailed,
   decode = decompressModConfig,
+  timeoutMs = feedBatchTimeoutMs,
 } = {}) => {
   const withContext = async <T>(
     origin: string | undefined,
@@ -45,7 +46,7 @@ const createFeedService = ({
     const controller = new AbortController();
     const timeout = setTimeout(
       () => controller.abort(new SourceFeedError("Request timed out")),
-      feedBatchTimeoutMs,
+      timeoutMs,
     );
     const context: FeedContext = {
       controller,
@@ -204,7 +205,10 @@ const createFeedService = ({
     const feed = await fetchBatch(config.sources, true, context);
     const fetchMs = Math.round(performance.now() - startedAt);
     const inputItems = feed.rss.channel.item.length;
-    const result = await process({ feed, modConfig: config, feedId, baseUrl: origin });
+    const result = await waitForSharedWork(
+      process({ feed, modConfig: config, feedId, baseUrl: origin }, context.controller.signal),
+      context.controller.signal,
+    );
     return { ...result, fetchMs, inputItems, stats: { ...context.stats } };
   };
 

@@ -49,7 +49,7 @@ const isShadowAuthorized = (authorization: string | undefined) => {
 
 const submitShadowJob = (job: z.infer<typeof shadowJobSchema>) => {
   const enqueuedAt = performance.now();
-  void limitShadow(async () => {
+  const work = limitShadow.tryRun(async () => {
     const startedAt = performance.now();
     let status = 200;
     let result: Awaited<ReturnType<typeof renderFeed>> | undefined;
@@ -104,7 +104,9 @@ const submitShadowJob = (job: z.infer<typeof shadowJobSchema>) => {
         rssBytes: process.memoryUsage.rss(),
       }),
     );
-  }).catch((error: unknown) => {
+  });
+  if (!work) return false;
+  void work.catch((error: unknown) => {
     console.warn(
       JSON.stringify({
         event: "shadow.skipped",
@@ -113,6 +115,7 @@ const submitShadowJob = (job: z.infer<typeof shadowJobSchema>) => {
       }),
     );
   });
+  return true;
 };
 
 export { shadowJobSchema, isShadowAuthorized, submitShadowJob };
