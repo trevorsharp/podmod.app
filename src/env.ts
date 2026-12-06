@@ -19,6 +19,7 @@ const settings = z
     LOG_REQUESTS: booleanSchema,
     TRUST_PROXY: booleanSchema,
     MAX_CONCURRENT_REQUESTS: z.coerce.number().int().positive().default(8),
+    MAX_QUEUED_REQUESTS: z.coerce.number().int().nonnegative().default(0),
     TRUSTED_SOURCE_ORIGINS: z
       .string()
       .default("[]")
