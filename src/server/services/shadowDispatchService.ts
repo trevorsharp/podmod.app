@@ -28,6 +28,7 @@ const dispatchShadow = (observation: ShadowObservation) => {
     method: "POST",
     headers: { "Content-Type": "application/json", authorization: `Bearer ${env.SHADOW_TOKEN}` },
     body: JSON.stringify(observation),
+    redirect: "error",
     signal: AbortSignal.timeout(2000),
   })
     .then(async (response) => {
