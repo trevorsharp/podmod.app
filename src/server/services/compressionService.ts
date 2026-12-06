@@ -1,19 +1,9 @@
-import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
+import { brotliDecompressSync } from "node:zlib";
 import modConfigSchema from "@shared/schemas/modConfig";
 import type { ModConfig } from "@shared/types/ModConfig";
 
 const maxCompressedConfigBytes = 256 * 1024;
 const maxDecompressedConfigBytes = 1024 * 1024;
-
-const compressModConfig = (modConfig: ModConfig): string => {
-  const decompressedString = JSON.stringify(modConfig);
-  const decompressedData = Buffer.from(decompressedString);
-
-  const compressedData = brotliCompressSync(decompressedData);
-  const compressedString = compressedData.toString("hex");
-
-  return compressedString;
-};
 
 const decompressModConfig = (compressedText: string): ModConfig | undefined => {
   try {
@@ -47,4 +37,4 @@ const decompressModConfig = (compressedText: string): ModConfig | undefined => {
   }
 };
 
-export { compressModConfig, decompressModConfig };
+export { decompressModConfig };

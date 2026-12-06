@@ -2,11 +2,10 @@ import { Hono } from "hono";
 import { serveStatic } from "hono/bun";
 import { z } from "zod";
 import env from "./env";
-import { compressModConfig, decompressModConfig } from "./server/services/compressionService";
+import { decompressModConfig } from "./server/services/compressionService";
 import { buildFeed, fetchFeedData, SourceFeedError } from "./server/services/feedService";
 import { applyMods } from "./shared/modService";
 import { getPublicOrigin, InvalidOriginError } from "./server/services/originService";
-import modConfigSchema from "./shared/schemas/modConfig";
 
 const router = new Hono();
 
@@ -52,46 +51,6 @@ router.post("/api/source-feed-data", async (context) => {
       return context.json({ message: error.reason, sourceUrl: error.sourceUrl }, 422);
     }
     return context.text("Could not load source feeds", 500);
-  }
-});
-
-router.post("/api/mod-config/feed-id", async (context) => {
-  try {
-    const body = (await context.req.json()) as unknown;
-    const { data: modConfig, error } = modConfigSchema.safeParse(body);
-
-    if (error) {
-      return context.text("Bad Request - Invalid mod config", 400);
-    }
-
-    const feedId = compressModConfig(modConfig);
-
-    if (!feedId) {
-      return context.text("Bad Request - Could not compress mod config", 400);
-    }
-
-    context.header("Cache-Control", "max-age=86400");
-    return context.text(feedId);
-  } catch (error) {
-    console.error(error);
-    return context.text("Could not generate this feed. Please try again.", 500);
-  }
-});
-
-router.get("/api/mod-config/:feedId", (context) => {
-  try {
-    const { feedId } = context.req.param();
-    const modConfig = decompressModConfig(feedId);
-
-    if (!modConfig) {
-      return context.text("Bad Request - Invalid feed id", 400);
-    }
-
-    context.header("Cache-Control", "max-age=86400");
-    return context.json(modConfig);
-  } catch (error) {
-    console.error(error);
-    return context.text("Could not read this feed link.", 500);
   }
 });
 

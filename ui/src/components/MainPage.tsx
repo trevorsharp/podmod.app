@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import feed from "@shared/schemas/feed";
-import modConfigSchema from "@shared/schemas/modConfig";
 import { ApiError, postOptions, request } from "@ui/utils/api";
 import useFeedId from "@ui/utils/useFeedId";
+import { decompressModConfig } from "@ui/utils/compression";
 import FeedLinks from "./FeedLinks";
 import FeedPreview from "./FeedPreview";
 import Form from "./Form";
@@ -70,11 +70,9 @@ const MainPage = ({ initialFeedId }: MainPageProps) => {
     const controller = new AbortController();
     setLoadingConfig(true);
     setConfigError(undefined);
-    request(`/api/mod-config/${initialFeedId}`, { signal: controller.signal })
-      .then((response) => response.json())
-      .then((data) => {
+    decompressModConfig(initialFeedId)
+      .then((config) => {
         if (controller.signal.aborted) return;
-        const config = modConfigSchema.parse(data);
         setLoadedFeed({ id: initialFeedId, key: getConfigKey(config) });
         setModConfig(config);
       })
