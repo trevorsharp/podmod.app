@@ -4,6 +4,7 @@ import env from "../../env";
 import { parseFeed } from "./xmlService";
 import { CapacityError, createWorkloadLimit } from "./workloadService";
 import { fetchFeedSource } from "./httpService";
+import { SourceUnavailableError } from "./originCircuitService";
 
 const maxFeedSizeBytes = 25 * 1024 * 1024;
 const feedFetchTimeoutMs = 15_000;
@@ -46,11 +47,14 @@ const createSourceFeedCache = ({
   maxSize = env.SOURCE_CACHE_MAX_MB * 1024 * 1024,
   timeoutMs = feedFetchTimeoutMs,
 } = {}) => {
-  const failures = new LRUCache<string, SourceFeedError>({
+  const failures = new LRUCache<
+    string,
+    { error: SourceFeedError; attempts: number; retryAt: number }
+  >({
     max: 1000,
     maxSize: 1024 * 1024,
     sizeCalculation: (_error, url) => url.length * 2 + 512,
-    ttl: 30_000,
+    ttl: 60 * 60 * 1000,
   });
 
   const fetchSource = async (
@@ -118,20 +122,27 @@ const createSourceFeedCache = ({
       ),
     ttl: ttlMs,
     noDeleteOnFetchRejection: true,
-    fetchMethod: async (url, previous, { signal }) => {
+    ignoreFetchAbort: true,
+    fetchMethod: async (url, previous) => {
       const failure = failures.get(url);
-      if (failure) throw failure;
+      if (failure && failure.retryAt > now()) {
+        throw new SourceUnavailableError(
+          url,
+          Math.max(1, Math.ceil((failure.retryAt - now()) / 1000)),
+          failure.error.allowStale,
+          "source",
+        );
+      }
 
       const controller = new AbortController();
-      const abort = () => controller.abort(signal.reason);
-      signal.addEventListener("abort", abort, { once: true });
-      if (signal.aborted) abort();
       const timeout = setTimeout(() => controller.abort(new Error("Request timed out")), timeoutMs);
       const fetchSignal = controller.signal;
       try {
-        return await limitFetches(() => fetchSource(url, previous, fetchSignal));
+        const source = await limitFetches(() => fetchSource(url, previous, fetchSignal));
+        failures.delete(url);
+        return source;
       } catch (error) {
-        if (error instanceof CapacityError) throw error;
+        if (error instanceof CapacityError || error instanceof SourceUnavailableError) throw error;
         const reason =
           error instanceof SourceFeedError
             ? error.reason
@@ -147,7 +158,12 @@ const createSourceFeedCache = ({
           allowStale,
           bytesRead: error instanceof SourceFeedError ? error.bytesRead : 0,
         });
-        failures.set(url, sourceError);
+        const attempts = Math.min((failure?.attempts ?? 0) + 1, 10);
+        failures.set(url, {
+          error: sourceError,
+          attempts,
+          retryAt: now() + Math.min(30_000 * 2 ** (attempts - 1), 300_000),
+        });
         console.warn("Source feed request failed", {
           code: isGuardedFetchError(error) ? error.code : "source_error",
           reason,
@@ -155,17 +171,27 @@ const createSourceFeedCache = ({
         throw sourceError;
       } finally {
         clearTimeout(timeout);
-        signal.removeEventListener("abort", abort);
         controller.abort();
       }
     },
   });
 
-  const load = async (url: string, { allowStale = false } = {}) => {
+  const load = async (
+    url: string,
+    {
+      allowStale = false,
+      onStatus,
+    }: {
+      allowStale?: boolean;
+      onStatus?: (status: "hit" | "miss" | "shared" | "stale") => void;
+    } = {},
+  ) => {
     try {
-      const source = await cache.fetch(url);
+      const status: LRUCache.Status<string, SourceFeed> = {};
+      const source = await cache.fetch(url, { status });
       if (!source) throw new SourceFeedError("Could not load source feed", { sourceUrl: url });
       if (source.noStore && cache.peek(url) === source) cache.delete(url);
+      onStatus?.(status.fetch === "hit" ? "hit" : status.fetch === "inflight" ? "shared" : "miss");
       return source;
     } catch (error) {
       const previous = cache.peek(url, { allowStale: true });
@@ -173,8 +199,11 @@ const createSourceFeedCache = ({
         allowStale &&
         previous &&
         now() - previous.validatedAt <= ttlMs + staleMs &&
-        (error instanceof CapacityError || (error instanceof SourceFeedError && error.allowStale))
+        (error instanceof CapacityError ||
+          ((error instanceof SourceFeedError || error instanceof SourceUnavailableError) &&
+            error.allowStale))
       ) {
+        onStatus?.("stale");
         return previous;
       }
       throw error;

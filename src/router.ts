@@ -6,10 +6,16 @@ import { z } from "zod";
 import { maxSourceFeeds } from "./shared/schemas/sources";
 import env from "./env";
 import { decompressModConfig } from "./server/services/compressionService";
-import { fetchFeedData, SourceFeedError } from "./server/services/feedService";
-import { processFeed, FeedProcessingError } from "./server/services/feedProcessingService";
+import { fetchFeedData, renderFeed, SourceFeedError } from "./server/services/feedService";
+import { FeedProcessingError } from "./server/services/feedProcessingService";
+import { SourceUnavailableError } from "./server/services/originCircuitService";
 import { CapacityError, createWorkloadLimit } from "./server/services/workloadService";
 import { getPublicOrigin, InvalidOriginError } from "./server/services/originService";
+import {
+  isShadowAuthorized,
+  shadowJobSchema,
+  submitShadowJob,
+} from "./server/services/shadowService";
 
 const router = new Hono();
 const limitRequests = createWorkloadLimit(env.MAX_CONCURRENT_REQUESTS, env.MAX_QUEUED_REQUESTS);
@@ -21,6 +27,10 @@ router.onError((error, context) => {
     return context.text(error.message, 503);
   }
   if (error instanceof InvalidOriginError) return context.text(error.message, 400);
+  if (error instanceof SourceUnavailableError) {
+    context.header("Retry-After", String(error.retryAfterSeconds));
+    return context.text(error.message, 503);
+  }
   if (error instanceof SourceFeedError) {
     return context.json({ message: error.reason, sourceUrl: error.sourceUrl }, 422);
   }
@@ -53,6 +63,21 @@ if (env.LOG_REQUESTS) {
 router.get("/", serveStatic({ path: `${env.UI_FOLDER_PATH}/index.html` }));
 router.get("/*", serveStatic({ root: env.UI_FOLDER_PATH }));
 
+router.post("/api/shadow", bodyLimit({ maxSize: 1024 * 1024 }), async (context) => {
+  if (!isShadowAuthorized(context.req.header("authorization")))
+    return context.text("Not found", 404);
+  let body: unknown;
+  try {
+    body = await context.req.json();
+  } catch {
+    return context.text("Invalid JSON", 400);
+  }
+  const { data, success } = shadowJobSchema.safeParse(body);
+  if (!success) return context.text("Invalid shadow job", 400);
+  submitShadowJob(data);
+  return context.body(null, 202);
+});
+
 router.use("/api/source-feed-data", bodyLimit({ maxSize: 1024 * 1024 }));
 
 router.post("/api/source-feed-data", (context) =>
@@ -77,7 +102,7 @@ router.post("/api/source-feed-data", (context) =>
       );
     }
 
-    const feedData = await fetchFeedData(urls);
+    const feedData = await fetchFeedData(urls, { origin: getPublicOrigin(context.req.raw) });
 
     return context.json(feedData);
   }),
@@ -95,9 +120,7 @@ router.get("/:feedId/feed", (context) =>
       return context.text("Bad Request - Invalid feed id", 400);
     }
 
-    const feedData = await fetchFeedData(modConfig.sources, { allowPartial: true });
-
-    const feed = await processFeed({ feed: feedData, modConfig, feedId, baseUrl });
+    const { feed } = await renderFeed(modConfig, feedId, baseUrl);
 
     context.header("Cache-Control", "max-age=900");
     if (env.TRUST_PROXY) {

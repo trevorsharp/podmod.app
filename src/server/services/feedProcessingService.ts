@@ -1,46 +1,64 @@
 import { Worker } from "node:worker_threads";
 import env from "../../env";
 import { createWorkloadLimit } from "./workloadService";
-import type { FeedJob, FeedResult } from "../workers/feedWorker";
+import type { FeedJob, FeedResult, ProcessedFeed } from "../workers/feedWorker";
 
-const limitProcessing = createWorkloadLimit(2, 8);
+const limitProcessing = createWorkloadLimit(2, 32);
+const idleWorkers: Worker[] = [];
 
 class FeedProcessingError extends Error {}
 
-const processFeed = (job: FeedJob) =>
+const createWorker = () => {
+  const worker = new Worker(new URL("../workers/feedWorker.ts", import.meta.url));
+  const removeIdleWorker = () => {
+    const index = idleWorkers.indexOf(worker);
+    if (index !== -1) idleWorkers.splice(index, 1);
+  };
+  worker.on("error", removeIdleWorker);
+  worker.on("exit", removeIdleWorker);
+  return worker;
+};
+
+const processFeedDetailed = (job: FeedJob) =>
   limitProcessing(
     () =>
-      new Promise<string>((resolve, reject) => {
-        const worker = new Worker(new URL("../workers/feedWorker.ts", import.meta.url));
+      new Promise<ProcessedFeed>((resolve, reject) => {
+        const worker = idleWorkers.pop() ?? createWorker();
+        worker.ref();
         let finished = false;
-        const finish = (result: string | FeedProcessingError) => {
+        const finish = (result: ProcessedFeed | FeedProcessingError) => {
           if (finished) return;
           finished = true;
           clearTimeout(timeout);
-          void worker.terminate().then(
-            () => {
-              if (result instanceof FeedProcessingError) reject(result);
-              else resolve(result);
-            },
-            () => reject(new FeedProcessingError("Could not stop feed processing.")),
-          );
+          worker.removeListener("message", message);
+          worker.removeListener("error", error);
+          worker.removeListener("exit", exit);
+          if (result instanceof FeedProcessingError) {
+            void worker.terminate().then(
+              () => reject(result),
+              () => reject(result),
+            );
+          } else {
+            worker.unref();
+            idleWorkers.push(worker);
+            resolve(result);
+          }
         };
+        const message = (result: FeedResult) =>
+          finish("feed" in result ? result : new FeedProcessingError(result.error));
+        const error = () => finish(new FeedProcessingError("Could not process this feed."));
+        const exit = () => finish(new FeedProcessingError("Feed processing stopped unexpectedly."));
         const timeout = setTimeout(
           () => finish(new FeedProcessingError("Feed processing timed out.")),
           env.FEED_PROCESSING_TIMEOUT_MS,
         );
-
-        worker.once("message", (result: FeedResult) => {
-          finish("feed" in result ? result.feed : new FeedProcessingError(result.error));
-        });
-        worker.once("error", () => {
-          finish(new FeedProcessingError("Could not process this feed."));
-        });
-        worker.once("exit", () => {
-          finish(new FeedProcessingError("Feed processing stopped unexpectedly."));
-        });
+        worker.once("message", message);
+        worker.once("error", error);
+        worker.once("exit", exit);
         worker.postMessage(job);
       }),
   );
 
-export { processFeed, FeedProcessingError };
+const processFeed = async (job: FeedJob) => (await processFeedDetailed(job)).feed;
+
+export { processFeed, processFeedDetailed, FeedProcessingError };

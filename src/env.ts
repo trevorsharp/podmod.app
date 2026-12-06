@@ -40,6 +40,10 @@ const settings = z
     SOURCE_CACHE_TTL_SECONDS: z.coerce.number().int().positive().default(300),
     SOURCE_CACHE_STALE_SECONDS: z.coerce.number().int().nonnegative().default(86400),
     FEED_PROCESSING_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
+    SHADOW_RECEIVER: booleanSchema,
+    SHADOW_TOKEN: z.string().min(32).optional(),
+    SHADOW_CONCURRENCY: z.coerce.number().int().positive().default(2),
+    SHADOW_QUEUE_SIZE: z.coerce.number().int().nonnegative().default(32),
   })
   .parse(process.env);
 

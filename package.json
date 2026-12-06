@@ -12,6 +12,7 @@
     "prettier": "prettier --write ."
   },
   "dependencies": {
+    "cockatiel": "4.0.0",
     "fast-xml-parser": "5.8.0",
     "guarded-fetch": "0.3.0",
     "hono": "4.13.11",
