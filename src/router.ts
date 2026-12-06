@@ -12,7 +12,7 @@ import { CapacityError, createWorkloadLimit } from "./server/services/workloadSe
 import { getPublicOrigin, InvalidOriginError } from "./server/services/originService";
 
 const router = new Hono();
-const limitRequests = createWorkloadLimit(8, 0);
+const limitRequests = createWorkloadLimit(env.MAX_CONCURRENT_REQUESTS, 0);
 
 router.onError((error, context) => {
   context.header("Cache-Control", "no-store");

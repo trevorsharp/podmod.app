@@ -18,6 +18,7 @@ const settings = z
     PORT: z.coerce.number().int().min(1).max(65535).default(3000),
     LOG_REQUESTS: booleanSchema,
     TRUST_PROXY: booleanSchema,
+    MAX_CONCURRENT_REQUESTS: z.coerce.number().int().positive().default(8),
     TRUSTED_SOURCE_ORIGINS: z
       .string()
       .default("[]")
