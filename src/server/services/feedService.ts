@@ -44,7 +44,13 @@ const buildFeed = (feed: FeedData, feedId: string, baseUrl?: string) => {
   return builder.build(feed);
 };
 
-const fetchFeedData = async (urls: string[], { allowPartial = false } = {}) => {
+const fetchFeedData = async (
+  urls: string[],
+  {
+    allowPartial = false,
+    onPartialFailure,
+  }: { allowPartial?: boolean; onPartialFailure?: () => void } = {},
+) => {
   const batch: FeedBatch = { controller: new AbortController(), bytes: 0 };
   const timeout = setTimeout(() => {
     batch.error = new Error("Request timed out");
@@ -61,6 +67,7 @@ const fetchFeedData = async (urls: string[], { allowPartial = false } = {}) => {
         feeds[index] = await fetchSourceFeed(url, batch);
       } catch (error) {
         if (!allowPartial) throw error;
+        onPartialFailure?.();
       }
     }
   };

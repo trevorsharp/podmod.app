@@ -7,6 +7,8 @@ import { decompressModConfig } from "./server/services/compressionService";
 import { buildFeed, fetchFeedData, SourceFeedError } from "./server/services/feedService";
 import { applyMods } from "./shared/modService";
 import { getPublicOrigin, InvalidOriginError } from "./server/services/originService";
+import { dispatchShadow } from "./server/services/shadowDispatchService";
+import { getFeedFingerprint } from "./server/services/feedFingerprintService";
 
 type RequestMetrics = {
   requestId: number;
@@ -21,17 +23,20 @@ type RequestMetrics = {
   fetchMs?: number;
   modifyMs?: number;
   buildMs?: number;
+  fingerprint?: string;
+  failedSources?: number;
 };
 
 const router = new Hono<{ Variables: { metrics: RequestMetrics | undefined } }>();
 
-if (env.LOG_REQUESTS) {
+if (env.LOG_REQUESTS || env.SHADOW_TARGET) {
   let requestId = 0;
   let inFlightRequests = 0;
   let inFlightFeeds = 0;
 
   router.use(async (context, next) => {
     const startedAt = performance.now();
+    const startedAtIso = new Date().toISOString();
     const { method, url } = context.req;
     const { pathname } = new URL(url);
     const feedMatch = /^\/([^/]+)\/feed$/.exec(pathname);
@@ -79,6 +84,33 @@ if (env.LOG_REQUESTS) {
           inFlightFeeds,
         }),
       );
+      if (
+        feedId &&
+        metrics.sourceCount !== undefined &&
+        metrics.client !== "bun" &&
+        env.SHADOW_TARGET
+      ) {
+        try {
+          dispatchShadow({
+            jobId: `${process.pid}-${metrics.requestId}-${Date.now()}`,
+            feedId,
+            origin: getPublicOrigin(context.req.raw),
+            startedAt: startedAtIso,
+            client: metrics.client,
+            expected: {
+              status: context.res.status,
+              durationMs,
+              outputItems: metrics.outputItems,
+              fingerprint: metrics.fingerprint,
+              failedSources: metrics.failedSources,
+            },
+          });
+        } catch {
+          console.warn(
+            JSON.stringify({ event: "shadow.dispatch_failed", requestId: metrics.requestId }),
+          );
+        }
+      }
     }
   });
 }
@@ -129,7 +161,12 @@ router.get("/:feedId/feed", async (context) => {
       metrics.phase = "fetch";
     }
     const fetchStartedAt = performance.now();
-    const feedData = await fetchFeedData(modConfig.sources, { allowPartial: true });
+    const feedData = await fetchFeedData(modConfig.sources, {
+      allowPartial: true,
+      onPartialFailure: () => {
+        if (metrics) metrics.failedSources = (metrics.failedSources ?? 0) + 1;
+      },
+    });
     if (metrics) {
       metrics.fetchMs = Math.round(performance.now() - fetchStartedAt);
       metrics.inputItems = feedData.rss.channel.item.length;
@@ -145,6 +182,9 @@ router.get("/:feedId/feed", async (context) => {
     }
     const buildStartedAt = performance.now();
     const feed = buildFeed(moddedFeedData, feedId, baseUrl);
+    if (metrics && env.SHADOW_TARGET && metrics.client !== "bun") {
+      metrics.fingerprint = getFeedFingerprint(moddedFeedData);
+    }
     if (metrics) {
       metrics.buildMs = Math.round(performance.now() - buildStartedAt);
       metrics.phase = "complete";
