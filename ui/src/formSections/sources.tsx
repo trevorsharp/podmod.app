@@ -5,6 +5,7 @@ import DeleteButton from "@ui/components/DeleteButton";
 import Input from "@ui/components/Input";
 import SectionHeader from "@ui/components/SectionHeader";
 import { source } from "@shared/schemas/sources";
+import { MAX_SOURCES_PER_FEED } from "@shared/schemas/modConfig";
 import formSection from "@ui/utils/formSection";
 
 const section = formSection({
@@ -28,7 +29,12 @@ const section = formSection({
       <div className="flex flex-col gap-4">
         <SectionHeader
           title="Sources"
-          button={<AddButton onClick={() => append({ url: "" }, { shouldFocus: false })} />}
+          button={
+            <AddButton
+              disabled={fields.length >= MAX_SOURCES_PER_FEED}
+              onClick={() => append({ url: "" }, { shouldFocus: false })}
+            />
+          }
         />
 
         <div className="flex flex-col gap-2">

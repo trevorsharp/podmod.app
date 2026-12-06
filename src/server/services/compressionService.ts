@@ -13,7 +13,6 @@ const decompressModConfig = (compressedText: string): ModConfig | undefined => {
 
     const compressedData = Buffer.from(compressedText, "hex");
     if (compressedData.byteLength > maxCompressedConfigBytes) {
-      console.warn(`Rejected compressed mod config larger than ${maxCompressedConfigBytes} bytes`);
       return undefined;
     }
 
@@ -21,9 +20,6 @@ const decompressModConfig = (compressedText: string): ModConfig | undefined => {
       maxOutputLength: maxDecompressedConfigBytes,
     });
     if (decompressedData.byteLength > maxDecompressedConfigBytes) {
-      console.warn(
-        `Rejected decompressed mod config larger than ${maxDecompressedConfigBytes} bytes`,
-      );
       return undefined;
     }
 

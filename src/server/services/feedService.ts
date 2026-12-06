@@ -1,5 +1,9 @@
 import { XMLBuilder, XMLParser } from "fast-xml-parser";
 import feedSchema from "@shared/schemas/feed";
+import env from "../../env";
+import { createSourceFeedCache } from "./sourceFeedCache";
+import { fetchSourceFeedText } from "./sourceUrlService";
+import getErrorMessage from "../getErrorMessage";
 import type { X2jOptions, XmlBuilderOptions } from "fast-xml-parser";
 import type { FeedData } from "@shared/types/FeedData";
 
@@ -14,17 +18,13 @@ const xmlOptions: Partial<X2jOptions> & Partial<XmlBuilderOptions> = {
 
 const parser = new XMLParser(xmlOptions);
 const builder = new XMLBuilder(xmlOptions);
-const feedFetchTimeoutMs = 15_000;
-const feedBatchTimeoutMs = 60_000;
-const maxFeedSizeBytes = 25 * 1024 * 1024;
-const maxCombinedFeedSizeBytes = 50 * 1024 * 1024;
+const feedFetchTimeoutMs = 10_000;
 const maxConcurrentSourceFetches = 4;
-
-type FeedBatch = {
-  controller: AbortController;
-  bytes: number;
-  error?: Error;
-};
+const sourceFeedCache = createSourceFeedCache({
+  ttlSeconds: env.SOURCE_FEED_CACHE_TTL_SECONDS,
+  maxBytes: env.SOURCE_FEED_CACHE_MAX_BYTES,
+  maxEntries: env.SOURCE_FEED_CACHE_MAX_ENTRIES,
+});
 
 const buildFeed = (feed: FeedData, feedId: string, baseUrl?: string) => {
   if (baseUrl) {
@@ -44,68 +44,59 @@ const buildFeed = (feed: FeedData, feedId: string, baseUrl?: string) => {
   return builder.build(feed);
 };
 
-const fetchFeedData = async (urls: string[], { allowPartial = false } = {}) => {
-  const batch: FeedBatch = { controller: new AbortController(), bytes: 0 };
-  const timeout = setTimeout(() => {
-    batch.error = new Error("Request timed out");
-    batch.controller.abort();
-  }, feedBatchTimeoutMs);
-  const feeds: Array<FeedData | undefined> = [];
-  let nextIndex = 0;
-  const worker = async () => {
-    while (nextIndex < urls.length && !batch.controller.signal.aborted) {
-      const index = nextIndex++;
-      const url = urls[index];
-      if (url === undefined) return;
-      try {
-        feeds[index] = await fetchSourceFeed(url, batch);
-      } catch (error) {
-        if (!allowPartial) throw error;
-      }
-    }
-  };
-  try {
-    await Promise.all(
-      Array.from({ length: Math.min(urls.length, maxConcurrentSourceFetches) }, worker),
+const fetchFeedData = async (urls: string[], { skipFailedSources = false } = {}) => {
+  const feeds: FeedData[] = [];
+  for (let index = 0; index < urls.length; index += maxConcurrentSourceFetches) {
+    const results = await Promise.all(
+      urls.slice(index, index + maxConcurrentSourceFetches).map((url) =>
+        fetchSourceFeed(url).catch((error: unknown) => {
+          if (!skipFailedSources) throw error;
+          return undefined;
+        }),
+      ),
     );
-  } finally {
-    clearTimeout(timeout);
-    batch.controller.abort();
+    feeds.push(...results.filter((feed): feed is FeedData => feed !== undefined));
   }
 
-  const [firstFeed, ...otherFeeds] = feeds.filter((feed): feed is FeedData => feed !== undefined);
-  if (!firstFeed) throw new SourceFeedError(batch.error?.message ?? "Could not load source feeds");
+  const [firstFeed, ...otherFeeds] = feeds;
+  if (!firstFeed) throw new SourceFeedError("Could not load source feeds");
 
   return mergeFeeds(firstFeed, otherFeeds);
 };
 
-const fetchSourceFeed = async (urlString: string, batch: FeedBatch) => {
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  batch.controller.signal.addEventListener("abort", abort, { once: true });
-  if (batch.controller.signal.aborted) abort();
-  const timeout = setTimeout(() => controller.abort(), feedFetchTimeoutMs);
-  try {
-    const response = await fetch(new URL(urlString), {
-      cache: "no-store",
-      signal: controller.signal,
+const fetchSourceFeed = async (urlString: string) => {
+  const url = new URL(urlString);
+  url.hash = "";
+  return sourceFeedCache
+    .get(url.href, () => loadSourceFeed(url.href))
+    .catch((error: unknown) => {
+      throw new SourceFeedError(getErrorMessage(error), urlString);
     });
-    if (!response.ok) throw new Error(`Source returned HTTP ${response.status}`);
-    const feed = parseFeed(await readFeedResponse(response, urlString, batch));
-    if (!feed) throw new Error("Not a supported RSS podcast feed");
+};
+
+const loadSourceFeed = async (urlString: string) => {
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const timeout = setTimeout(
+    () => controller.abort(new Error("Request timed out")),
+    feedFetchTimeoutMs,
+  );
+  try {
+    const text = await fetchSourceFeedText(urlString, signal);
+    signal.throwIfAborted();
+    const feed = parseFeed(text);
+    if (!feed) {
+      throw new Error("Not a supported RSS podcast feed");
+    }
     return feed;
   } catch (error) {
-    console.error(`Could not fetch feed ${urlString}`, error);
-    const reason =
-      batch.error?.message ??
-      (error instanceof Error && error.name !== "AbortError" ? error.message : "Request timed out");
-    const message = /getaddrinfo|ENOTFOUND|EAI_AGAIN/i.test(reason)
-      ? "Could not find this website. Check the URL."
-      : reason;
-    throw new SourceFeedError(`Could not load ${urlString}: ${message}`, urlString, message);
+    const failure = signal.aborted ? signal.reason : error;
+    console.warn(
+      `Could not fetch feed from ${new URL(urlString).hostname}: ${getErrorMessage(failure)}`,
+    );
+    throw failure;
   } finally {
     clearTimeout(timeout);
-    batch.controller.signal.removeEventListener("abort", abort);
     controller.abort();
   }
 };
@@ -114,88 +105,38 @@ class SourceFeedError extends Error {
   constructor(
     message: string,
     readonly sourceUrl?: string,
-    readonly reason = message,
   ) {
     super(message);
+    this.name = "SourceFeedError";
   }
 }
 
-const readFeedResponse = async (response: Response, urlString: string, batch: FeedBatch) => {
-  const contentLength = response.headers.get("content-length");
-  if (contentLength && Number(contentLength) > maxFeedSizeBytes) {
-    throw new Error(`Feed ${urlString} is larger than ${maxFeedSizeBytes} bytes`);
-  }
-
-  if (!response.body) return response.text();
-
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  let complete = false;
-
-  try {
-    while (true) {
-      if (batch.error) throw batch.error;
-      batch.controller.signal.throwIfAborted();
-      const { done, value } = await reader.read();
-      if (done) {
-        complete = true;
-        break;
-      }
-
-      totalBytes += value.byteLength;
-      batch.bytes += value.byteLength;
-      if (batch.bytes > maxCombinedFeedSizeBytes) {
-        batch.error = new Error("Source feeds are too large to load together.");
-        batch.controller.abort();
-        throw batch.error;
-      }
-      if (totalBytes > maxFeedSizeBytes) {
-        throw new Error(`Feed ${urlString} exceeded ${maxFeedSizeBytes} bytes`);
-      }
-
-      chunks.push(value);
-    }
-  } finally {
-    if (!complete) await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-  }
-
-  const feedBytes = new Uint8Array(totalBytes);
-  let offset = 0;
-  chunks.forEach((chunk) => {
-    feedBytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  });
-
-  return new TextDecoder().decode(feedBytes);
-};
-
 const parseFeed = (rawFeed: string): FeedData | undefined => {
-  const parsedFeed = parser.parse(rawFeed) as unknown;
+  let parsedFeed: unknown;
+  try {
+    parsedFeed = parser.parse(rawFeed);
+  } catch {
+    throw new Error("Source returned invalid XML");
+  }
   const { data: feedData, success } = feedSchema.safeParse(parsedFeed);
   return success ? feedData : undefined;
 };
 
 const mergeFeeds = (mainFeed: FeedData, additionalFeeds: FeedData[]) => {
-  if (additionalFeeds.length === 0) return mainFeed;
-
-  const newFeed: FeedData = feedSchema.parse(JSON.parse(JSON.stringify(mainFeed)));
-
   additionalFeeds.forEach((feed) => {
-    newFeed.rss = { ...feed.rss, ...newFeed.rss };
+    mainFeed.rss = { ...feed.rss, ...mainFeed.rss };
     const newItems = feed.rss.channel.item.filter(
       (newItem) =>
-        newFeed.rss.channel.item.findIndex(
+        mainFeed.rss.channel.item.findIndex(
           (existingItem) =>
             newItem.enclosure?._url !== undefined &&
             newItem.enclosure._url === existingItem.enclosure?._url,
         ) === -1,
     );
-    newFeed.rss.channel.item.push(...newItems);
+    mainFeed.rss.channel.item.push(...newItems);
   });
 
-  return newFeed;
+  return mainFeed;
 };
 
 export { buildFeed, fetchFeedData, SourceFeedError };
