@@ -1,7 +1,5 @@
 import { XMLBuilder, XMLParser } from "fast-xml-parser";
 import feedSchema from "@shared/schemas/feed";
-import env from "../../env";
-import { createSourceFeedCache } from "./sourceFeedCache";
 import { fetchSourceFeedText } from "./sourceUrlService";
 import getErrorMessage from "../getErrorMessage";
 import type { X2jOptions, XmlBuilderOptions } from "fast-xml-parser";
@@ -20,11 +18,6 @@ const parser = new XMLParser(xmlOptions);
 const builder = new XMLBuilder(xmlOptions);
 const feedFetchTimeoutMs = 10_000;
 const maxConcurrentSourceFetches = 4;
-const sourceFeedCache = createSourceFeedCache({
-  ttlSeconds: env.SOURCE_FEED_CACHE_TTL_SECONDS,
-  maxBytes: env.SOURCE_FEED_CACHE_MAX_BYTES,
-  maxEntries: env.SOURCE_FEED_CACHE_MAX_ENTRIES,
-});
 
 const buildFeed = (feed: FeedData, feedId: string, baseUrl?: string) => {
   if (baseUrl) {
@@ -67,11 +60,9 @@ const fetchFeedData = async (urls: string[], { skipFailedSources = false } = {})
 const fetchSourceFeed = async (urlString: string) => {
   const url = new URL(urlString);
   url.hash = "";
-  return sourceFeedCache
-    .get(url.href, () => loadSourceFeed(url.href))
-    .catch((error: unknown) => {
-      throw new SourceFeedError(getErrorMessage(error), urlString);
-    });
+  return loadSourceFeed(url.href).catch((error: unknown) => {
+    throw new SourceFeedError(getErrorMessage(error), urlString);
+  });
 };
 
 const loadSourceFeed = async (urlString: string) => {

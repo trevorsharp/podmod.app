@@ -8,13 +8,6 @@ const env = z
       .enum(["true", "false"])
       .default("false")
       .transform((value) => value === "true"),
-    SOURCE_FEED_CACHE_TTL_SECONDS: z.coerce.number().int().nonnegative().default(300),
-    SOURCE_FEED_CACHE_MAX_BYTES: z.coerce
-      .number()
-      .int()
-      .positive()
-      .default(32 * 1024 * 1024),
-    SOURCE_FEED_CACHE_MAX_ENTRIES: z.coerce.number().int().positive().default(128),
     SOURCE_FEED_PRIVATE_HOSTS: z
       .string()
       .default("")
