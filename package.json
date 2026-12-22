@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "fast-xml-parser": "5.8.0",
-    "hono": "4.13.11",
+    "hono": "4.13.16",
     "ipaddr.js": "2.5.0",
     "superjson": "2.2.1",
     "zod": "4.6.6"
