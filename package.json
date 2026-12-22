@@ -12,7 +12,7 @@
     "prettier": "prettier --write ."
   },
   "dependencies": {
-    "fast-xml-parser": "5.8.0",
+    "fast-xml-parser": "5.12.1",
     "hono": "4.13.16",
     "ipaddr.js": "2.5.0",
     "superjson": "2.2.1",
