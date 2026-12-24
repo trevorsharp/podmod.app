@@ -14,6 +14,7 @@ Bun.serve({
   port: env.PORT,
   fetch: router.fetch,
   idleTimeout: 120,
+  maxRequestBodySize: 1024 * 1024,
   error: (error) => {
     console.error(`Could not handle request: ${getErrorMessage(error)}`);
     return new Response("Internal server error", { status: 500 });

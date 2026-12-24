@@ -33,7 +33,7 @@ const mod = z
     z.object({
       type: z.literal("replace-text"),
       text: z.string().min(1, "Must contain at least 1 character"),
-      replace: z.string(),
+      replace: z.string().max(500, "Must contain at most 500 characters"),
     }),
   )
   .or(
@@ -66,7 +66,7 @@ const mod = z
       type: z.literal("replace-regex"),
       regex: regex,
       regexFlags: regexFlags,
-      replace: z.string(),
+      replace: z.string().max(500, "Must contain at most 500 characters"),
     }),
   )
   .or(

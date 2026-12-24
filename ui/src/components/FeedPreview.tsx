@@ -19,10 +19,17 @@ const FeedPreview = ({ modConfig, sourceFeedData, loading, blocked }: FeedPrevie
   const [visibleCount, setVisibleCount] = useState(50);
   const configKey = JSON.stringify(modConfig);
   useEffect(() => setVisibleCount(50), [configKey, sourceFeedData]);
-  const feedData = useMemo(
-    () => (sourceFeedData && modConfig ? applyMods(sourceFeedData, modConfig) : undefined),
-    [sourceFeedData, configKey],
-  );
+  const feedData = useMemo(() => {
+    if (!sourceFeedData || !modConfig) {
+      return undefined;
+    }
+
+    try {
+      return applyMods(sourceFeedData, modConfig);
+    } catch {
+      return undefined;
+    }
+  }, [sourceFeedData, configKey]);
 
   if (blocked) return null;
 
@@ -52,7 +59,13 @@ const FeedPreview = ({ modConfig, sourceFeedData, loading, blocked }: FeedPrevie
       </div>
     );
 
-  if (!feedData) return null;
+  if (!feedData) {
+    return (
+      <p role="alert" className="px-2 py-6 sm:px-6">
+        Could not apply these mods. They may make episode titles too long.
+      </p>
+    );
+  }
 
   const coverImageUrl = feedData.rss.channel["itunes:image"]?._href;
   const feedTitle = decodeEntities(getValue(feedData.rss.channel.title));

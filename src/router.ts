@@ -5,7 +5,7 @@ import { z } from "zod";
 import env from "./env";
 import { decompressModConfig } from "./server/services/compressionService";
 import { buildFeed, fetchFeedData, SourceFeedError } from "./server/services/feedService";
-import { applyMods } from "./shared/modService";
+import { applyModsInProcess, ModError } from "./server/services/modProcessService";
 import { getPublicOrigin, InvalidOriginError } from "./server/services/originService";
 import { MAX_SOURCES_PER_FEED } from "./shared/schemas/modConfig";
 import getErrorMessage from "./server/getErrorMessage";
@@ -30,6 +30,10 @@ router.onError((error, context) => {
     return isApi
       ? context.json({ message: error.message, sourceUrl: error.sourceUrl }, 422)
       : context.text(error.message, 422);
+  }
+
+  if (error instanceof ModError) {
+    return context.text(error.message, 422);
   }
 
   const status =
@@ -80,7 +84,7 @@ router.get("/:feedId/feed", async (context) => {
   }
 
   const feedData = await fetchFeedData(modConfig.sources, { skipFailedSources: true });
-  const moddedFeedData = applyMods(feedData, modConfig);
+  const moddedFeedData = await applyModsInProcess(feedData, modConfig);
   const feed = buildFeed(moddedFeedData, feedId, baseUrl);
 
   context.header("Cache-Control", "max-age=900");

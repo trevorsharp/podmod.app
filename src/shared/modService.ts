@@ -11,11 +11,22 @@ declare global {
   }
 }
 
+const maxTextLength = 500;
+
+const assertTextLength = (text: string) => {
+  if (text.length > maxTextLength) {
+    throw new Error(`Episode titles must contain at most ${maxTextLength} characters`);
+  }
+};
+
 Object.defineProperty(String.prototype, "replaceRegex", {
   value: function (regex: RegExp, replacementText: string) {
-    return regex.global
+    assertTextLength(this as string);
+    const text = regex.global
       ? (this as string).replaceAll(regex, replacementText)
       : (this as string).replace(regex, replacementText);
+    assertTextLength(text);
+    return text;
   },
   writable: true,
   configurable: true,
