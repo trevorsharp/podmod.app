@@ -2,7 +2,7 @@ import type { FeedData } from "@shared/types/FeedData";
 import type { ModConfig } from "@shared/types/ModConfig";
 
 const scriptPath = Bun.fileURLToPath(new URL("../processes/applyMods.ts", import.meta.url));
-const modTimeoutMs = 5_000;
+const modTimeoutMs = 10_000;
 
 class ModError extends Error {}
 
